@@ -1,0 +1,46 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #f3f5fb;
+  --surface: #ffffff;
+  --ink: #171b3a;
+  --muted: #565b7e;
+  --line: #d9ddee;
+  --dusk: #2b3475;
+  --lamp: #ffc247;
+  --ok: #18765a;
+  --bad: #b3391f;
+  color-scheme: light;
+}
+
+:root:not(.light) {
+  --bg: #12162f;
+  --surface: #1c2246;
+  --ink: #eef0fc;
+  --muted: #a9afd6;
+  --line: #30376a;
+  --dusk: #4353b4;
+  --ok: #5bd0a9;
+  --bad: #ff9077;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-dusk: var(--dusk);
+  --color-lamp: var(--lamp);
+  --color-ok: var(--ok);
+  --color-bad: var(--bad);
+  --font-sans: "Figtree Variable", system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque Variable", system-ui, sans-serif;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "Figtree Variable", system-ui, sans-serif;
+}

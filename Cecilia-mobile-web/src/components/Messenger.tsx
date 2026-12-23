@@ -1,0 +1,1339 @@
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import {
+  AtSign,
+  MessagesSquare,
+  CircleDashed,
+  ContactRound,
+  Phone,
+  Video,
+  Fingerprint,
+  QrCode,
+  Archive,
+  BellOff,
+  Mail,
+  Lock,
+  Camera,
+  Ban,
+  Flag,
+  Shield,
+  UserRoundPen,
+  Palette,
+  Pin,
+  PinOff,
+  Check,
+  ChevronRight,
+  Copy,
+  KeyRound,
+  LockKeyhole,
+  LogOut,
+  MessageCirclePlus,
+  Plus,
+  Search,
+  ShieldCheck,
+  Trash2,
+  UserRoundPlus,
+  X,
+} from "lucide-react";
+import {
+  deleteAccount,
+  rpc,
+  local,
+  paired,
+  accounts,
+  activateAdmin,
+} from "@/lib/chat/api";
+import { Room, type Friend } from "@/lib/chat/room";
+import { errorText, type Identity } from "@/lib/chat/types";
+import { Logo } from "./Logo";
+import { Avatar, Dialog, formatTime } from "./Shared";
+import { CallView } from "./CallView";
+import { Management, Blocked } from "./Management";
+import { photoTypes, preparePhoto } from "@/lib/chat/photos";
+import { Appearance, useAppearance } from "./Appearance";
+import {
+  MyCode,
+  Duration,
+  PrivacySettings,
+  ScreenLock,
+  readList,
+  pref,
+  flag,
+} from "./Settings";
+import { Updates } from "./Updates";
+import { callLog } from "@/lib/chat/calls";
+import { Thread } from "./Thread";
+
+type Props = {
+  me: Identity;
+  created: boolean;
+  toggle: ReactNode;
+  exit: () => Promise<void>;
+  reset: () => void;
+};
+type Panel =
+  | "privacy"
+  | "qr"
+  | "manage"
+  | "activate"
+  | "edit"
+  | "block"
+  | "blocked"
+  | "report"
+  | "themes"
+  | "appearance"
+  | "invite"
+  | "account"
+  | "delete"
+  | "recovery"
+  | "details"
+  | "remove"
+  | "welcome"
+  | null;
+function CopyButton({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      className="icon"
+      title={copied ? "Copied" : "Copy"}
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1800);
+        } catch {
+          window.prompt("Copy this value", value);
+        }
+      }}
+    >
+      {copied ? <Check /> : <Copy />}
+    </button>
+  );
+}
+export function Messenger({
+  me: initial,
+  created,
+  toggle,
+  exit,
+  reset,
+}: Props) {
+  const [me, setMe] = useState(initial);
+  const [draftPhoto, preview] = useState<string | null>();
+  const defaults = useAppearance(initial);
+  const [tab, tabTo] = useState("Chats");
+  const [archived, archive] = useState(false);
+  const [locked, lock] = useState(
+    () => !!localStorage.getItem(pref(me.id, "pin")),
+  );
+  const [archives, setArchives] = useState(() => readList(me.id, "archive"));
+  const [marked, mark] = useState(() => readList(me.id, "unread"));
+  const [locks, setLocks] = useState(() => readList(me.id, "locked"));
+  const [unread, filterUnread] = useState(false);
+  const savedPins = "mayfly-pins:" + me.id;
+  const [pins, setPins] = useState<string[]>(() =>
+    JSON.parse(localStorage.getItem(savedPins) || "[]"),
+  );
+  const [room] = useState(() => new Room(me, reset));
+  const {
+    friends,
+    id,
+    loading,
+    offline,
+    history,
+    now,
+    toast,
+    call,
+    announcement,
+    stories,
+    pending,
+  } = useSyncExternalStore(room.subscribe, room.read, room.read);
+  const profileParam = new URLSearchParams(location.search).get("chat") ?? "";
+  const [panel, setPanel] = useState<Panel>(
+    created ? "welcome" : profileParam ? "invite" : null,
+  );
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [lookup, fill] = useState(
+    () => new URLSearchParams(location.search).get("chat") ?? "",
+  );
+  const phonebook = (
+    navigator as Navigator & {
+      contacts?: {
+        select: (
+          properties: string[],
+          options: { multiple: boolean },
+        ) => Promise<{ tel?: string[]; email?: string[] }[]>;
+      };
+    }
+  ).contacts;
+  const detector = (
+    window as Window & {
+      BarcodeDetector?: new (options: { formats: string[] }) => {
+        detect: (source: ImageBitmap) => Promise<{ rawValue: string }[]>;
+      };
+    }
+  ).BarcodeDetector;
+  const [safety, setSafety] = useState("");
+  const peer = friends.find((p) => p.id === id);
+  const is = (field: string) => !!localStorage.getItem(field + ":" + me.id);
+  const hasPin = () => !!localStorage.getItem(pref(me.id, "pin"));
+  useEffect(() => {
+    room.setLocked(locked);
+    room.refresh();
+  }, [locked, room]);
+  useEffect(() => room.connect(), [room]);
+  useEffect(() => {
+    const screen = () => {
+      document.documentElement.classList.toggle(
+        "concealed",
+        document.hidden &&
+          localStorage.getItem("privacyScreen:" + me.id) !== "off",
+      );
+      if (
+        document.hidden &&
+        !room.calls.current &&
+        localStorage.getItem(pref(me.id, "pin"))
+      ) {
+        lock(true);
+        room.select(null);
+        setPanel(null);
+      }
+    };
+    document.addEventListener("visibilitychange", screen);
+    const sys = matchMedia("(prefers-color-scheme: light)");
+    const apply = () => {
+      if (localStorage.getItem("system:" + me.id))
+        document.documentElement.classList.toggle("light", sys.matches);
+    };
+    apply();
+    sys.addEventListener("change", apply);
+    return () => {
+      document.documentElement.classList.remove("concealed");
+      document.removeEventListener("visibilitychange", screen);
+      sys.removeEventListener("change", apply);
+    };
+  }, [me, room]);
+  function chooseChat(target: string) {
+    if (hasPin() && locks.includes(target)) {
+      room.setLocked(true);
+      lock(true);
+    }
+    if (marked.includes(target)) flip("unread", marked, mark, target);
+    room.select(target);
+  }
+  function flip(
+    key: string,
+    values: string[],
+    update: (ids: string[]) => void,
+    target: string,
+  ) {
+    const next = values.includes(target)
+      ? values.filter((i) => i !== target)
+      : [...values, target];
+    localStorage.setItem(pref(me.id, key), JSON.stringify(next));
+    update(next);
+  }
+  function navigate(next: string) {
+    tabTo(next);
+    setFilter("");
+    filterUnread(false);
+    archive(false);
+    room.select(null);
+  }
+  const navigation = [
+    ["Chats", MessagesSquare],
+    ["Updates", CircleDashed],
+    ["Contacts", ContactRound],
+    ["Calls", Phone],
+  ] as const;
+  const logs = tab === "Calls" ? callLog(me.id) : [];
+  const nav = !paired && (
+    <nav className="dock" aria-label="Main">
+      {navigation.map(([name, Icon]) => (
+        <button
+          key={name}
+          onClick={() => navigate(name)}
+          aria-current={tab === name ? "page" : undefined}
+        >
+          <span>
+            <Icon size={21} />
+          </span>
+          {name}
+        </button>
+      ))}
+    </nav>
+  );
+  useEffect(() => {
+    if (!peer || panel !== "details") return;
+    let active = true;
+    room
+      .cipher(peer)
+      .then((c) => {
+        if (active) setSafety(c.safety);
+      })
+      .catch((e) => {
+        if (active) setError(errorText(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, [panel, peer, room]);
+  function show(next: Panel) {
+    if (next === "edit") preview(undefined);
+    setPanel(next);
+    setError("");
+    setSafety("");
+  }
+  const close = () => {
+    if (!busy) show(null);
+  };
+  async function run(fn: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+      show(null);
+    } catch (e) {
+      if (panel) setError(errorText(e));
+      else room.notify(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function respond(p: Friend, accept: boolean) {
+    await run(async () => {
+      await room.action(accept ? "accept" : "remove", { peer: p.id });
+      if (accept) room.select(p.id);
+    });
+  }
+  const matched = friends
+    .filter(
+      (p) =>
+        (tab !== "Chats" || archives.includes(p.id) === archived) &&
+        (!unread ||
+          p.unread ||
+          marked.includes(p.id) ||
+          p.status === "request") &&
+        (p.name + " @" + p.handle).toLowerCase().includes(filter.toLowerCase()),
+    )
+    .sort((a, b) =>
+      tab === "Contacts"
+        ? a.name.localeCompare(b.name)
+        : Number(pins.includes(b.id)) - Number(pins.includes(a.id)),
+    );
+  const start = (
+    <button className="primary" onClick={() => show("invite")}>
+      <UserRoundPlus size={18} />
+      Add a contact
+    </button>
+  );
+  const alert = error ? (
+    <p role="alert" className="error">
+      {error}
+    </p>
+  ) : null;
+  const name = (
+    <div className="row identity">
+      <Avatar person={me} />
+      <div className="grow truncate">
+        <strong>{me.name}</strong>
+        <small>@{me.handle}</small>
+      </div>
+      <CopyButton value={"@" + me.handle} />
+    </div>
+  );
+  if (locked)
+    return (
+      <ScreenLock
+        id={me.id}
+        unlock={() => lock(false)}
+        exit={() => void exit()}
+      />
+    );
+  return (
+    <main
+      className={[
+        "workspace",
+        ...["reduce", "large", "square"].filter(is),
+      ].join(" ")}
+      style={defaults.appStyle}
+    >
+      <div className={"shell " + (peer ? "selected" : "")}>
+        <aside>
+          <header className="bar">
+            <span className="wordmark grow">
+              <Logo className="size-8" />
+              Cecilia
+            </span>
+            {local && (
+              <span className="testLabel">
+                {paired
+                  ? "Phone test"
+                  : accounts
+                    ? "Device test"
+                    : "Local test"}
+              </span>
+            )}
+            {toggle}
+          </header>
+          {announcement && <div className="notice">{announcement}</div>}
+          <div className="sideHead">
+            <header>
+              <h2 className="grow">{tab}</h2>
+              <button className="themeEntry" onClick={() => show("themes")}>
+                <Palette size={17} />
+                Themes
+              </button>
+              {!paired && (
+                <button
+                  title="New chat"
+                  className="send"
+                  onClick={() => show("invite")}
+                >
+                  <Plus />
+                </button>
+              )}
+            </header>
+            {(tab === "Chats" || tab === "Contacts") && (
+              <div className="field">
+                <Search />
+                <input
+                  placeholder="Search chats"
+                  aria-label="Search chats"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                />
+              </div>
+            )}
+            {tab === "Chats" && !paired && friends.length > 0 && (
+              <div className="row filters">
+                <button
+                  aria-pressed={!unread && !archived}
+                  onClick={() => {
+                    filterUnread(false);
+                    archive(false);
+                  }}
+                >
+                  All
+                </button>
+                <button
+                  aria-pressed={unread}
+                  onClick={() => {
+                    filterUnread(true);
+                    archive(false);
+                  }}
+                >
+                  Unread
+                </button>
+                <button
+                  aria-pressed={archived}
+                  onClick={() => {
+                    archive(!archived);
+                    filterUnread(false);
+                  }}
+                >
+                  Archived
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="contacts">
+            {tab === "Updates" ? (
+              stories ? (
+                <Updates
+                  room={room}
+                  friends={friends}
+                  openChat={(target) => {
+                    navigate("Chats");
+                    chooseChat(target);
+                  }}
+                />
+              ) : (
+                <p className="sideEmpty">Updates are paused.</p>
+              )
+            ) : tab === "Calls" ? (
+              <>
+                <small className="sectionLabel">
+                  Recent calls on this browser
+                </small>
+                {!logs.length && (
+                  <div className="sideEmpty">No recent calls</div>
+                )}
+                {logs.map((entry) => {
+                  const f = friends.find((p) => p.id === entry.peer);
+                  if (!f) return null;
+                  return (
+                    <button
+                      className="contact row"
+                      key={entry.id}
+                      onClick={() => room.calls.start(f, entry.video)}
+                    >
+                      <Avatar person={f} />
+                      <div className="grow truncate">
+                        <strong>{f.name}</strong>
+                        <small>
+                          {entry.label} · {new Date(entry.at).toLocaleString()}
+                        </small>
+                      </div>
+                      {entry.video ? <Video /> : <Phone />}
+                    </button>
+                  );
+                })}
+                {!!logs.length && (
+                  <button
+                    className="textButton"
+                    onClick={() => {
+                      localStorage.removeItem("calls:" + me.id);
+                      room.refresh();
+                    }}
+                  >
+                    Clear history
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                {tab === "Contacts" && (
+                  <button className="option" onClick={() => show("qr")}>
+                    <QrCode />
+                    My contact code
+                  </button>
+                )}
+                {paired && !matched.length && (
+                  <div className="sideEmpty">
+                    {filter
+                      ? "No matching chats"
+                      : "Waiting for the other device…"}
+                  </div>
+                )}
+                {!paired && !matched.length && !loading && (
+                  <div className="sideEmpty">
+                    <p>
+                      {unread
+                        ? "You're all caught up"
+                        : filter
+                          ? "No matching chats"
+                          : archived
+                            ? "No archived chats"
+                            : "Your private conversations will appear here."}
+                    </p>
+                    {!filter && !unread && local && !accounts && (
+                      <a href="/" target="_blank" rel="noopener noreferrer">
+                        Open a second test tab
+                      </a>
+                    )}
+                  </div>
+                )}
+                {matched.map((p) =>
+                  p.status === "chat" ? (
+                    <button
+                      key={p.id}
+                      className={"contact row " + (p.id === id ? "active" : "")}
+                      onClick={() => chooseChat(p.id)}
+                    >
+                      <Avatar person={p} />
+                      <div className="grow truncate">
+                        <strong>{p.name}</strong>
+                        <small className="truncate">
+                          {locks.includes(p.id)
+                            ? "Locked chat"
+                            : tab === "Contacts"
+                              ? "@" + p.handle
+                              : p.typing && Date.parse(p.typing) > now
+                                ? "Typing…"
+                                : p.last && Date.parse(p.last.expires) > now
+                                  ? p.preview
+                                  : "@" + p.handle}
+                        </small>
+                      </div>
+                      <div className="read">
+                        {p.last && Date.parse(p.last.expires) > now && (
+                          <time>{formatTime(p.last.created)}</time>
+                        )}
+                        {pins.includes(p.id) && (
+                          <Pin size={14} aria-label="Pinned" />
+                        )}
+                        {(!!p.unread || marked.includes(p.id)) && (
+                          <b>{p.unread || "•"}</b>
+                        )}
+                      </div>
+                    </button>
+                  ) : (
+                    <div className="contact row" key={p.id}>
+                      <Avatar person={p} />
+                      <div className="grow truncate">
+                        <strong>{p.name}</strong>
+                        <small>@{p.handle}</small>
+                        <small>
+                          {p.status === "sent"
+                            ? "Invite sent"
+                            : "Wants to chat"}
+                        </small>
+                      </div>
+                      {p.status === "request" && (
+                        <button
+                          disabled={busy}
+                          title="Accept invitation"
+                          className="icon good"
+                          onClick={() => respond(p, true)}
+                        >
+                          <Check />
+                        </button>
+                      )}
+                      <button
+                        disabled={busy}
+                        title={
+                          p.status === "sent"
+                            ? "Cancel invitation"
+                            : "Decline invitation"
+                        }
+                        className="icon"
+                        onClick={() => respond(p, false)}
+                      >
+                        <X />
+                      </button>
+                    </div>
+                  ),
+                )}
+              </>
+            )}
+          </div>
+          {paired ? (
+            <div className="contact row profile">
+              <Avatar person={me} />
+              <div>
+                <strong>{me.name}</strong>
+                <small>Temporary account</small>
+              </div>
+            </div>
+          ) : (
+            <button
+              className="contact row profile"
+              title="My account"
+              onClick={() => show("account")}
+            >
+              <Avatar person={me} />
+              <div className="truncate grow">
+                <strong>{me.name}</strong>
+                <small>@{me.handle}</small>
+              </div>
+              <ChevronRight />
+            </button>
+          )}
+          {nav}
+        </aside>
+        <section
+          className={"thread" + (!peer ? " wall" + defaults.look.wall : "")}
+          style={!peer ? defaults.css : undefined}
+        >
+          {peer ? (
+            <Thread
+              key={peer.id}
+              room={room}
+              peer={peer}
+              history={history}
+              now={now}
+              info={() => show("details")}
+              appearance={panel === "appearance"}
+              defaults={defaults.look}
+              customize={() => show("appearance")}
+              close={close}
+            />
+          ) : (
+            <div className="empty">
+              <div className="orbit">
+                <Logo className="size-20" />
+              </div>
+              <h1>
+                {friends.length
+                  ? "Choose a chat"
+                  : paired
+                    ? "Waiting for the other device"
+                    : "Start a conversation"}
+              </h1>
+              <p>
+                {paired
+                  ? "Keep both tabs open during calls. The chat will open automatically when both devices are ready."
+                  : friends.length
+                    ? "Select a private conversation or start a new chat."
+                    : "Share @" +
+                      me.handle +
+                      " with a friend, or add them by username."}
+              </p>
+              {!paired && start}
+              <small className="row">
+                <LockKeyhole size={14} />
+                End-to-end encrypted messages
+              </small>
+            </div>
+          )}
+        </section>
+      </div>
+      {(toast || offline || !!pending) && (
+        <div role="status" className="toast">
+          {toast ||
+            (pending
+              ? pending + " queued · Keep this tab open"
+              : "Connection lost. Retrying…")}
+        </div>
+      )}
+      {panel === "invite" && (
+        <Dialog title="New chat" close={close}>
+          <p>
+            Start a private chat instantly. Email and phone lookup require the
+            other person to opt in. Phone numbers are unverified.
+          </p>
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const handle = String(new FormData(e.currentTarget).get("handle"))
+                .trim()
+                .replace(/^@/, "")
+                .toLowerCase();
+              void run(async () => {
+                const target = await rpc<string>("start", { handle });
+                navigate("Chats");
+                chooseChat(target);
+                room.refresh();
+                fill("");
+                if (profileParam) window.history.replaceState(null, "", "/");
+              });
+            }}
+          >
+            <label>
+              Username, email or phone
+              <span className="field">
+                <AtSign />
+                <input
+                  name="handle"
+                  value={lookup}
+                  onChange={(e) => fill(e.target.value)}
+                  placeholder="@alex_7"
+                  maxLength={254}
+                  autoComplete="off"
+                  required
+                  autoCapitalize="none"
+                  autoFocus
+                />
+              </span>
+            </label>
+            {phonebook && (
+              <button
+                type="button"
+                className="option"
+                onClick={async () => {
+                  try {
+                    const [contact] = await phonebook.select(["email", "tel"], {
+                      multiple: false,
+                    });
+                    if (contact)
+                      fill(contact.email?.[0] || contact.tel?.[0] || "");
+                  } catch {
+                    setError(
+                      "Contact picker unavailable. Enter their details instead.",
+                    );
+                  }
+                }}
+              >
+                <ContactRound />
+                Choose from phone
+              </button>
+            )}
+            {detector && (
+              <label className="pickPhoto">
+                <QrCode />
+                Read a QR photo
+                <input
+                  className="sr-only"
+                  type="file"
+                  accept="image/*"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    try {
+                      const picture = await createImageBitmap(f);
+                      const [value] = await new detector({
+                        formats: ["qr_code"],
+                      })
+                        .detect(picture)
+                        .finally(() => picture.close());
+                      const raw = value.rawValue;
+                      const handle = raw.startsWith("@")
+                        ? raw
+                        : raw.startsWith(location.origin + "/?chat=")
+                          ? new URL(raw).searchParams.get("chat")
+                          : null;
+                      if (!handle || !/^@?[a-z0-9_]{3,24}$/i.test(handle))
+                        throw Error();
+                      fill(handle);
+                    } catch {
+                      setError(
+                        "Use a Cecilia contact QR or enter their username.",
+                      );
+                    }
+                  }}
+                />
+              </label>
+            )}
+            {alert}
+            <button disabled={busy} className="primary">
+              <MessageCirclePlus size={18} />
+              Start chat
+            </button>
+          </form>
+        </Dialog>
+      )}
+      {panel === "privacy" && (
+        <PrivacySettings
+          me={me}
+          save={(m) => {
+            setMe(m);
+            setLocks(readList(me.id, "locked"));
+            room.refresh();
+          }}
+          close={close}
+        />
+      )}
+      {panel === "qr" && <MyCode handle={me.handle} close={close} />}
+      {panel === "themes" && (
+        <Appearance
+          key={String(defaults.ready)}
+          view={defaults}
+          close={close}
+        />
+      )}
+      {panel === "account" && (
+        <Dialog title="My account" close={close}>
+          {name}
+          <small className="email">{me.email}</small>
+          {me.about && <p>{me.about}</p>}
+          <button className="option" onClick={() => show("edit")}>
+            <UserRoundPen />
+            Edit profile
+          </button>
+          <button className="option" onClick={() => show("themes")}>
+            <Palette />
+            Themes and wallpapers
+          </button>
+          <button className="option" onClick={() => show("privacy")}>
+            <Fingerprint />
+            Privacy and devices
+          </button>
+          <button className="option" onClick={() => show("qr")}>
+            <QrCode />
+            My contact code
+          </button>
+          {hasPin() && (
+            <button
+              className="option"
+              onClick={() => {
+                close();
+                room.select(null);
+                lock(true);
+              }}
+            >
+              <Lock />
+              Lock now
+            </button>
+          )}
+          {me.admin && (
+            <button className="option" onClick={() => show("manage")}>
+              <Shield />
+              Manage users
+            </button>
+          )}
+          {me.canActivate && !me.admin && (
+            <button className="option" onClick={() => show("activate")}>
+              <Shield />
+              Activate admin
+            </button>
+          )}
+          <button className="option" onClick={() => show("blocked")}>
+            <Ban />
+            Blocked contacts
+          </button>
+          <button className="option" onClick={() => show("recovery")}>
+            <KeyRound />
+            Recovery code
+            <ChevronRight />
+          </button>
+          <button className="option" onClick={() => run(exit)}>
+            <LogOut />
+            Log out
+          </button>
+          <button className="option danger" onClick={() => show("delete")}>
+            <Trash2 />
+            Delete account
+          </button>
+          {alert}
+        </Dialog>
+      )}
+      {panel === "manage" && me.admin && (
+        <Management me={me.id} close={close} />
+      )}
+      {panel === "blocked" && <Blocked close={close} refresh={room.refresh} />}
+      {panel === "activate" && (
+        <Dialog title="Activate admin" close={close}>
+          <p>
+            Assign the only admin role to @{me.handle}. Enter the private code
+            printed in the laptop terminal.
+          </p>
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const code = String(
+                new FormData(e.currentTarget).get("admin"),
+              ).trim();
+              void run(async () => {
+                await activateAdmin(code);
+                setMe({ ...me, admin: true, canActivate: false });
+                room.notify(
+                  "Admin activated. Open My account to manage users.",
+                );
+              });
+            }}
+          >
+            <label>
+              Admin code
+              <span className="field">
+                <input
+                  type="password"
+                  autoComplete="off"
+                  name="admin"
+                  required
+                />
+              </span>
+            </label>
+            {alert}
+            <button className="primary" disabled={busy}>
+              Make me admin
+            </button>
+          </form>
+        </Dialog>
+      )}
+      {panel === "edit" && (
+        <Dialog title="Edit profile" close={close}>
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const data = new FormData(e.currentTarget);
+              const name = String(data.get("name")).trim(),
+                about = String(data.get("about")).trim();
+              void run(async () => {
+                if (!name) throw Error("Enter a display name.");
+                const result = await rpc<{ photo: string | null }>(
+                  "update_profile",
+                  {
+                    name,
+                    about,
+                    photo:
+                      draftPhoto === null ? null : draftPhoto?.split(",")[1],
+                  },
+                );
+                setMe({ ...me, name, about, photo: result.photo });
+                room.refresh();
+                room.notify("Profile saved.");
+              });
+            }}
+          >
+            <div className="profilePhoto">
+              <Avatar person={me} preview={draftPhoto} />
+              <div>
+                <label className="pickPhoto">
+                  <Camera size={17} />
+                  {(draftPhoto === undefined ? me.photo : draftPhoto)
+                    ? "Change photo"
+                    : "Add photo"}
+                  <input
+                    className="sr-only"
+                    type="file"
+                    accept={photoTypes}
+                    aria-label="Profile photo"
+                    disabled={busy}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      setBusy(true);
+                      setError("");
+                      try {
+                        preview(await preparePhoto(file, true));
+                      } catch (err) {
+                        setError(errorText(err));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  />
+                </label>
+                {(draftPhoto === undefined ? me.photo : draftPhoto) && (
+                  <button
+                    type="button"
+                    className="textButton"
+                    disabled={busy}
+                    onClick={() => preview(null)}
+                  >
+                    Remove photo
+                  </button>
+                )}
+              </div>
+            </div>
+            <label>
+              Display name
+              <span className="field">
+                <input
+                  name="name"
+                  maxLength={48}
+                  required
+                  defaultValue={me.name}
+                />
+              </span>
+            </label>
+            <label>
+              About
+              <span className="field">
+                <input
+                  name="about"
+                  maxLength={140}
+                  placeholder="Available"
+                  defaultValue={me.about}
+                />
+              </span>
+            </label>
+            <small>
+              People who start a chat can see your photo and About unless you
+              hide them in privacy settings.
+            </small>
+            {alert}
+            <button className="primary" disabled={busy}>
+              Save profile
+            </button>
+          </form>
+        </Dialog>
+      )}
+      {panel === "delete" && (
+        <Dialog title="Delete your account?" close={close}>
+          <p>
+            This permanently deletes @{me.handle}, your contacts, messages and
+            attachments for both people. Files already saved elsewhere will
+            remain.
+          </p>
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const pw = String(new FormData(e.currentTarget).get("password"));
+              void run(async () => {
+                await deleteAccount(me, pw);
+                reset();
+              });
+            }}
+          >
+            <label>
+              Confirm password
+              <span className="field">
+                <KeyRound />
+                <input
+                  name="password"
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                />
+              </span>
+            </label>
+            {alert}
+            <button className="primary destructive" disabled={busy}>
+              Permanently delete my account
+            </button>
+            <button
+              className="textButton"
+              type="button"
+              disabled={busy}
+              onClick={close}
+            >
+              Cancel
+            </button>
+          </form>
+        </Dialog>
+      )}
+      {(panel === "welcome" || panel === "recovery") && (
+        <Dialog
+          title={
+            panel === "welcome" ? "Your account is ready" : "Recovery code"
+          }
+          close={close}
+        >
+          {panel === "welcome" && name}
+          <p>
+            Save this recovery code privately. You’ll need it after clearing
+            browser data or signing in on another device.
+          </p>
+          <div className="row code">
+            <code>{me.recovery}</code>
+            <CopyButton value={me.recovery} />
+          </div>
+          <small>
+            Never share this code. Anyone with it and access to your account can
+            read your chats.
+          </small>
+          <button className="primary" onClick={close}>
+            Done
+          </button>
+        </Dialog>
+      )}
+      {panel === "details" && peer && (
+        <Dialog title="Chat details" close={close}>
+          <div className="row identity">
+            <Avatar person={peer} />
+            <div>
+              <strong>{peer.name}</strong>
+              <small>@{peer.handle}</small>
+            </div>
+          </div>
+          {peer.about && <p>{peer.about}</p>}
+          <button className="option" onClick={() => show("appearance")}>
+            <Palette />
+            Wallpaper and theme
+          </button>
+          <button
+            className="option"
+            onClick={() => {
+              const next = pins.includes(peer.id)
+                ? pins.filter((id) => id !== peer.id)
+                : [...pins, peer.id];
+              localStorage.setItem(savedPins, JSON.stringify(next));
+              setPins(next);
+              close();
+            }}
+          >
+            {pins.includes(peer.id) ? (
+              <>
+                <PinOff />
+                Unpin chat
+              </>
+            ) : (
+              <>
+                <Pin />
+                Pin chat
+              </>
+            )}
+          </button>
+          <Duration room={room} peer={peer} />
+          <details className="settingBox">
+            <summary>Nickname and storage</summary>
+            <small>
+              Loaded files ·{" "}
+              {(
+                history.reduce(
+                  (sum, m) =>
+                    sum + (m.opened ? 0 : (m.content.file?.size ?? 0)),
+                  0,
+                ) / 1048576
+              ).toFixed(2)}{" "}
+              MB
+            </small>
+            <form
+              className="stack"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const nick = String(
+                  new FormData(e.currentTarget).get("nick"),
+                ).trim();
+                localStorage.setItem("nickname:" + me.id + ":" + peer.id, nick);
+                room.refresh();
+                close();
+              }}
+            >
+              <label>
+                Private nickname
+                <span className="field">
+                  <input
+                    name="nick"
+                    maxLength={48}
+                    defaultValue={
+                      localStorage.getItem(
+                        "nickname:" + me.id + ":" + peer.id,
+                      ) ?? ""
+                    }
+                  />
+                </span>
+              </label>
+              <button className="textButton">Save nickname</button>
+            </form>
+          </details>
+          {!paired && (
+            <>
+              <button
+                className="option"
+                onClick={() => {
+                  flip("archive", archives, setArchives, peer.id);
+                  room.select(null);
+                  close();
+                }}
+              >
+                <Archive />
+                {archives.includes(peer.id) ? "Unarchive" : "Archive"} chat
+              </button>
+              <button
+                className="option"
+                onClick={() => {
+                  flip("unread", marked, mark, peer.id);
+                  room.select(null);
+                  close();
+                }}
+              >
+                <Mail />
+                Mark unread
+              </button>
+              <button
+                className="option"
+                onClick={() => {
+                  flag(
+                    me.id + ":" + peer.id,
+                    "muted",
+                    !localStorage.getItem("muted:" + me.id + ":" + peer.id),
+                  );
+                  close();
+                }}
+              >
+                <BellOff />
+                {localStorage.getItem("muted:" + me.id + ":" + peer.id)
+                  ? "Unmute"
+                  : "Mute"}{" "}
+                messages
+              </button>
+              <button
+                className="option"
+                onClick={() => {
+                  if (!hasPin()) {
+                    show("privacy");
+                    return;
+                  }
+                  flip("locked", locks, setLocks, peer.id);
+                  room.select(null);
+                  close();
+                }}
+              >
+                <Lock />
+                {locks.includes(peer.id)
+                  ? "Unlock chat"
+                  : hasPin()
+                    ? "Lock chat"
+                    : "Set up chat lock"}
+              </button>
+            </>
+          )}
+          <strong className="row">
+            <ShieldCheck size={18} />
+            Safety number
+          </strong>
+          <p>
+            Compare this number with {peer.name} in person or through another
+            trusted channel. It should match exactly.
+          </p>
+          {safety && (
+            <div className="row code">
+              <code>{safety}</code>
+              <CopyButton value={safety} />
+            </div>
+          )}
+          {alert}
+          {!paired && (
+            <>
+              <button className="option" onClick={() => show("report")}>
+                <Flag />
+                Report contact
+              </button>
+              <button className="option danger" onClick={() => show("block")}>
+                <Ban />
+                Block contact
+              </button>
+            </>
+          )}
+          {!paired && (
+            <button className="option danger" onClick={() => show("remove")}>
+              <Trash2 />
+              Remove contact and chat
+            </button>
+          )}
+        </Dialog>
+      )}
+      {panel === "block" && peer && (
+        <Dialog title={"Block @" + peer.handle + "?"} close={close}>
+          <p>
+            Hide this conversation and stop messages and calls. Unblock them
+            under My account to resume.
+          </p>
+          {alert}
+          <button
+            className="primary destructive"
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                await room.action("block", { peer: peer.id });
+                room.select(null);
+              })
+            }
+          >
+            Confirm block
+          </button>
+        </Dialog>
+      )}
+      {panel === "report" && peer && (
+        <Dialog title="Report contact" close={close}>
+          <p>
+            Send a reason and @{peer.handle} to the admin. Your messages stay
+            private.
+          </p>
+          {alert}
+          {["Spam", "Harassment", "Impersonation", "Other"].map((reason) => (
+            <button
+              className="option"
+              key={reason}
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  await room.action("report", { peer: peer.id, reason });
+                  room.notify("Report sent.");
+                })
+              }
+            >
+              {reason}
+            </button>
+          ))}
+        </Dialog>
+      )}
+      {panel === "remove" && peer && (
+        <Dialog title="Remove contact?" close={close}>
+          <p>
+            This removes the conversation with @{peer.handle} and all its
+            attachments for both of you.
+          </p>
+          {alert}
+          <button
+            disabled={busy}
+            className="primary destructive"
+            onClick={() =>
+              run(async () => {
+                await room.action("remove", { peer: peer.id });
+                room.select(null);
+              })
+            }
+          >
+            Remove for both
+          </button>
+        </Dialog>
+      )}
+      {call && <CallView call={call} calls={room.calls} />}
+    </main>
+  );
+}
