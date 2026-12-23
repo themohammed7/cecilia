@@ -66,15 +66,27 @@ export async function auth(
     sessionStorage.setItem(tokenKey, user.token);
     return { id: user.id, email: user.email };
   }
-  const { data, error } = create
-    ? await cloud().auth.signUp({
-        email,
-        password,
-        options: { emailRedirectTo: location.origin + "/" },
-      })
-    : await cloud().auth.signInWithPassword({ email, password });
+  if (create) {
+    // Confirm signup must send {{ .Token }}. Supabase keeps the password
+    // while the user enters the code, so the browser needn't retain it.
+    const { data, error } = await cloud().auth.signUp({ email, password });
+    if (error) throw Error(error.message);
+    if (data.session) {
+      await cloud().auth.signOut({ scope: "local" });
+      throw Error(
+        "Email verification is disabled. Ask the administrator to enable Confirm email in Supabase.",
+      );
+    }
+    return null;
+  }
+  const { data, error } = await cloud().auth.signInWithPassword({
+    email,
+    password,
+  });
   if (error) throw Error(error.message);
-  return data.session ? { id: data.session.user.id, email } : null;
+  if (!data.session)
+    throw Error("Could not start a session. Try logging in again.");
+  return { id: data.session.user.id, email };
 }
 export type Purpose = "login" | "reset" | "signup";
 export function relayProtocol() {
@@ -88,8 +100,12 @@ export async function requestCode(
   purpose: Purpose,
 ): Promise<{ method: "terminal" | "email"; ref?: string }> {
   if (accounts) return devApi("request", { email, purpose });
-  if (local || purpose === "signup")
-    throw Error("Use the accounts test for this option.");
+  if (local) throw Error("Use the accounts test for this option.");
+  if (purpose === "signup") {
+    const { error } = await cloud().auth.resend({ type: "signup", email });
+    if (error) throw Error(error.message);
+    return { method: "email" };
+  }
   const { error } =
     purpose === "reset"
       ? await cloud().auth.resetPasswordForEmail(email)
@@ -106,6 +122,8 @@ export async function verifyCode(
   code: string,
   password: string,
 ): Promise<Account> {
+  if (purpose === "signup" && !/^[0-9]{6}$/.test(code))
+    throw Error("Enter the six-digit signup code from your email.");
   if (accounts) {
     const user = await devApi("verify", { email, purpose, code, password });
     sessionStorage.setItem(tokenKey, user.token);
@@ -116,7 +134,12 @@ export async function verifyCode(
     token: code,
     type: purpose === "reset" ? "recovery" : "email",
   });
-  if (error || !data.user) throw Error(error?.message || "Invalid code.");
+  if (error?.code === "otp_expired")
+    throw Error(
+      "That code is invalid or expired. Use the latest code or request another one.",
+    );
+  if (error || !data.user || !data.session)
+    throw Error(error?.message || "Verification failed. Request a new code.");
   if (purpose === "reset") {
     const updated = await cloud().auth.updateUser({ password });
     if (updated.error) {

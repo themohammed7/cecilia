@@ -40,11 +40,12 @@ type Step =
   | "otp"
   | "forgot"
   | "verify"
-  | "email"
   | "profile"
   | "recover"
   | "setup"
   | "delete";
+const resendSeconds = accounts ? 45 : 60;
+
 export default function Home() {
   const [step, setStep] = useState<Step>("start");
   const [account, setAccount] = useState<Account | null>(null);
@@ -62,9 +63,12 @@ export default function Home() {
   const [reference, setReference] = useState("");
   const [wait, setWait] = useState(0);
   useEffect(() => {
-    if (!accounts || step !== "verify" || !sent) return;
+    if (step !== "verify" || !sent) return;
     const timer = setInterval(() => {
-      const left = Math.max(0, Math.ceil((sent + 45000 - Date.now()) / 1000));
+      const left = Math.max(
+        0,
+        resendSeconds - Math.floor((Date.now() - sent) / 1000),
+      );
       setWait(left);
       if (!left) clearInterval(timer);
     }, 500);
@@ -112,7 +116,7 @@ export default function Home() {
           setStep(callback ? "login" : "signup");
           if (callback) {
             setError(
-              "Sign in here after confirming your email. If the link expired, request a new confirmation.",
+              "Log in to continue, or return to Create account to request a signup code.",
             );
             history.replaceState(null, "", "/");
           }
@@ -139,6 +143,17 @@ export default function Home() {
     setError("");
     setVisible(false);
     setStep(next);
+  }
+  function showVerification(
+    mode: Purpose,
+    request: { method: "terminal" | "email"; ref?: string },
+  ) {
+    setDelivery(request.method);
+    setReference(request.ref ?? "");
+    setWait(resendSeconds);
+    setPurpose(mode);
+    setSent(Date.now());
+    change("verify");
   }
   async function exit() {
     try {
@@ -173,13 +188,7 @@ export default function Home() {
               : step === "signup"
                 ? "signup"
                 : "login";
-        const request = await requestCode(email.trim(), mode);
-        setDelivery(request.method);
-        setReference(request.ref ?? "");
-        setWait(accounts ? 45 : 0);
-        setPurpose(mode);
-        setSent(Date.now());
-        change("verify");
+        showVerification(mode, await requestCode(email.trim(), mode));
       } else if (step === "verify") {
         const user = await verifyCode(
           email.trim(),
@@ -195,7 +204,7 @@ export default function Home() {
           step === "signup",
         );
         if (result) await enter(result);
-        else change("email");
+        else showVerification("signup", { method: "email" });
       } else if (account && step === "delete") {
         await deleteAccount(account, field("password"));
         reset();
@@ -263,7 +272,7 @@ export default function Home() {
     );
   const titles = {
     start: "Opening Cecilia…",
-    signup: accounts ? "Send signup code" : "Create account",
+    signup: codeOptions ? "Send signup code" : "Create account",
     otp: "Send login code",
     forgot: "Send reset code",
     verify:
@@ -271,9 +280,10 @@ export default function Home() {
         ? "Verify and log in"
         : purpose === "reset"
           ? "Reset password"
-          : "Create account",
+          : accounts
+            ? "Create account"
+            : "Verify and create account",
     login: "Log in",
-    email: "Check your inbox",
     profile: "Choose your name",
     recover: "Unlock your chats",
     setup: "Retry setup",
@@ -304,18 +314,6 @@ export default function Home() {
         <p className="sub">Private chats, voice notes and video calls.</p>
         {step === "start" ? (
           <p role="status">Opening Cecilia…</p>
-        ) : step === "email" ? (
-          <section className="notice">
-            <Mail />
-            <h2>Check your inbox</h2>
-            <p>
-              Open the confirmation link we sent to <strong>{email}</strong> in
-              this browser, then log in.
-            </p>
-            <button className="primary" onClick={() => change("login")}>
-              Back to login
-            </button>
-          </section>
         ) : (
           <form key={step + sent} onSubmit={submit} className="stack">
             {step === "otp" && <h2>Log in with a code</h2>}
@@ -333,7 +331,7 @@ export default function Home() {
                 <h2>
                   {delivery === "terminal"
                     ? "Check laptop PowerShell"
-                    : accounts
+                    : purpose === "signup" || accounts
                       ? "Verify your email"
                       : "Check your inbox"}
                 </h2>
@@ -343,7 +341,7 @@ export default function Home() {
                   {delivery === "terminal"
                     ? "Find the six-digit test code in the laptop terminal. No email is sent."
                     : purpose === "signup"
-                      ? "Only new addresses receive signup codes. If you already have an account, choose Log in."
+                      ? "Enter the six-digit code from your email. Check Spam if it’s missing. Already registered? Log in instead."
                       : "Only registered addresses receive codes."}
                   {reference && (
                     <>
@@ -363,8 +361,15 @@ export default function Home() {
                       name="otp"
                       autoComplete="one-time-code"
                       inputMode="numeric"
-                      pattern="[0-9]{6,10}"
-                      placeholder="Enter your code"
+                      pattern={
+                        purpose === "signup" ? "[0-9]{6}" : "[0-9]{6,10}"
+                      }
+                      maxLength={purpose === "signup" ? 6 : 10}
+                      placeholder={
+                        purpose === "signup"
+                          ? "6-digit code"
+                          : "Enter your code"
+                      }
                       required
                     />
                   </span>
@@ -391,6 +396,7 @@ export default function Home() {
                       }
                       maxLength={254}
                       required
+                      readOnly={busy}
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                     />
@@ -400,7 +406,9 @@ export default function Home() {
             )}
             {(step === "login" ||
               (signup && !accounts) ||
-              (step === "verify" && purpose !== "login")) && (
+              (step === "verify" &&
+                (purpose === "reset" ||
+                  (accounts && purpose === "signup")))) && (
               <>
                 <label>
                   {step === "verify" && purpose === "reset"
