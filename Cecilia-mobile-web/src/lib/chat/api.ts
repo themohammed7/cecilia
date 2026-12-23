@@ -89,6 +89,10 @@ export async function auth(
   return { id: data.session.user.id, email };
 }
 export type Purpose = "login" | "reset" | "signup";
+// The laptop issues six digits. Supabase determines its own email OTP length
+// and verifies the entire token, including leading zeros.
+export const otpPattern = accounts ? "[0-9]{6}" : "[0-9]{6,10}";
+const validOtp = new RegExp("^" + otpPattern + "$");
 export function relayProtocol() {
   return accounts ? (sessionStorage.getItem(tokenKey) ?? "") : [];
 }
@@ -122,8 +126,8 @@ export async function verifyCode(
   code: string,
   password: string,
 ): Promise<Account> {
-  if (purpose === "signup" && !/^[0-9]{6}$/.test(code))
-    throw Error("Enter the six-digit signup code from your email.");
+  if (!validOtp.test(code))
+    throw Error("Enter the complete numeric verification code.");
   if (accounts) {
     const user = await devApi("verify", { email, purpose, code, password });
     sessionStorage.setItem(tokenKey, user.token);

@@ -19,6 +19,7 @@ import { Messenger } from "@/components/Messenger";
 import {
   auth,
   accounts,
+  otpPattern,
   requestCode,
   verifyCode,
   type Purpose,
@@ -341,7 +342,7 @@ export default function Home() {
                   {delivery === "terminal"
                     ? "Find the six-digit test code in the laptop terminal. No email is sent."
                     : purpose === "signup"
-                      ? "Enter the six-digit code from your email. Check Spam if it’s missing. Already registered? Log in instead."
+                      ? "Enter every digit of the latest code from your email. Check Spam if it’s missing. Already registered? Log in instead."
                       : "Only registered addresses receive codes."}
                   {reference && (
                     <>
@@ -361,14 +362,9 @@ export default function Home() {
                       name="otp"
                       autoComplete="one-time-code"
                       inputMode="numeric"
-                      pattern={
-                        purpose === "signup" ? "[0-9]{6}" : "[0-9]{6,10}"
-                      }
-                      maxLength={purpose === "signup" ? 6 : 10}
+                      pattern={otpPattern}
                       placeholder={
-                        purpose === "signup"
-                          ? "6-digit code"
-                          : "Enter your code"
+                        accounts ? "6-digit code" : "Enter the full code"
                       }
                       required
                     />
