@@ -114,7 +114,7 @@ export default function Home() {
             params.has("code") ||
             params.has("error") ||
             location.hash.includes("error=");
-          setStep(callback ? "login" : "signup");
+          setStep(callback || params.get("admin") === "1" ? "login" : "signup");
           if (callback) {
             setError(
               "Log in to continue, or return to Create account to request a signup code.",

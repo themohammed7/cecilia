@@ -1535,6 +1535,20 @@ dialog:has(.themeStudio) {
 .dock button:hover span {
   background: var(--hover);
 }
+.adminEntry {
+  flex: none;
+  min-height: 44px;
+  margin: 6px 14px 10px;
+  padding: 9px 13px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-weight: 700;
+  text-align: left;
+}
+.adminEntry:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
 .profile {
   padding: 10px 19px;
 }

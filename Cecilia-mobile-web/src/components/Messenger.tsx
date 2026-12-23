@@ -48,7 +48,7 @@ import {
   activateAdmin,
 } from "@/lib/chat/api";
 import { Room, type Friend } from "@/lib/chat/room";
-import { errorText, type Identity } from "@/lib/chat/types";
+import { errorText, type Identity, type Profile } from "@/lib/chat/types";
 import { Logo } from "./Logo";
 import { Avatar, Dialog, formatTime } from "./Shared";
 import { CallView } from "./CallView";
@@ -151,9 +151,11 @@ export function Messenger({
     stories,
     pending,
   } = useSyncExternalStore(room.subscribe, room.read, room.read);
-  const profileParam = new URLSearchParams(location.search).get("chat") ?? "";
+  const params = new URLSearchParams(location.search);
+  const profileParam = params.get("chat") ?? "";
+  const adminLink = !paired && params.get("admin") === "1";
   const [panel, setPanel] = useState<Panel>(
-    created ? "welcome" : profileParam ? "invite" : null,
+    created ? "welcome" : adminLink ? "manage" : profileParam ? "invite" : null,
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -187,6 +189,35 @@ export function Messenger({
     room.refresh();
   }, [locked, room]);
   useEffect(() => room.connect(), [room]);
+  // An assignment made in Supabase doesn't invalidate the current session.
+  // Recheck only the signed-in profile and preserve local keys and preferences.
+  useEffect(() => {
+    if (paired || locked) return;
+    let revision = 0;
+    const refreshRole = async () => {
+      if (document.hidden) return;
+      const request = ++revision;
+      try {
+        const profile = await rpc<Profile | null>("profile");
+        if (request !== revision || profile?.id !== me.id) return;
+        const admin = profile.admin === true;
+        setMe((current) =>
+          current.admin === admin ? current : { ...current, admin },
+        );
+      } catch {
+        // An unavailable connection is not a change of permissions.
+        // All management actions are still authorized by the database.
+      }
+    };
+    if (panel === "account" || panel === "manage") void refreshRole();
+    window.addEventListener("focus", refreshRole);
+    document.addEventListener("visibilitychange", refreshRole);
+    return () => {
+      revision++;
+      window.removeEventListener("focus", refreshRole);
+      document.removeEventListener("visibilitychange", refreshRole);
+    };
+  }, [locked, me.id, panel]);
   useEffect(() => {
     const screen = () => {
       document.documentElement.classList.toggle(
@@ -290,7 +321,13 @@ export function Messenger({
     setSafety("");
   }
   const close = () => {
-    if (!busy) show(null);
+    if (busy) return;
+    if (adminLink && panel === "manage") {
+      const url = new URL(location.href);
+      url.searchParams.delete("admin");
+      window.history.replaceState(window.history.state, "", url);
+    }
+    show(null);
   };
   async function run(fn: () => Promise<void>) {
     if (busy) return;
@@ -604,6 +641,13 @@ export function Messenger({
               </>
             )}
           </div>
+          {me.admin && !paired && (
+            <button className="row adminEntry" onClick={() => show("manage")}>
+              <ShieldCheck size={20} />
+              <span className="grow">Admin panel</span>
+              <ChevronRight size={18} />
+            </button>
+          )}
           {paired ? (
             <div className="contact row profile">
               <Avatar person={me} />
@@ -814,6 +858,12 @@ export function Messenger({
           {name}
           <small className="email">{me.email}</small>
           {me.about && <p>{me.about}</p>}
+          {me.admin && (
+            <button className="option" onClick={() => show("manage")}>
+              <Shield />
+              Manage users
+            </button>
+          )}
           <button className="option" onClick={() => show("edit")}>
             <UserRoundPen />
             Edit profile
@@ -843,12 +893,6 @@ export function Messenger({
               Lock now
             </button>
           )}
-          {me.admin && (
-            <button className="option" onClick={() => show("manage")}>
-              <Shield />
-              Manage users
-            </button>
-          )}
           {me.canActivate && !me.admin && (
             <button className="option" onClick={() => show("activate")}>
               <Shield />
@@ -875,9 +919,27 @@ export function Messenger({
           {alert}
         </Dialog>
       )}
-      {panel === "manage" && me.admin && (
-        <Management me={me.id} close={close} />
-      )}
+      {panel === "manage" &&
+        (me.admin ? (
+          <Management me={me.id} close={close} />
+        ) : (
+          <Dialog title="Admin access" close={close}>
+            <p>
+              You’re signed in as <strong>@{me.handle}</strong>. This profile
+              doesn’t have admin access.
+            </p>
+            <small>
+              Check that you signed in with the account assigned in Supabase. If
+              you just activated it, refresh to check again.
+            </small>
+            <button className="primary" onClick={() => location.reload()}>
+              Refresh access
+            </button>
+            <button className="textButton" onClick={close}>
+              Back to chats
+            </button>
+          </Dialog>
+        ))}
       {panel === "blocked" && <Blocked close={close} refresh={room.refresh} />}
       {panel === "activate" && (
         <Dialog title="Activate admin" close={close}>
