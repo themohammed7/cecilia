@@ -7,14 +7,28 @@ export async function preparePhoto(file: Blob, avatar = false) {
     file.size > 16 * 1024 * 1024
   )
     throw Error("Choose a JPEG, PNG, WebP, AVIF or GIF up to 16 MB.");
-  const image = await createImageBitmap(file).catch(() => {
-    throw Error("Can't open this photo. Try another one.");
+  // Ask the decoder for a thumbnail before drawing a large camera photo.
+  const image = await (
+    avatar
+      ? createImageBitmap(file, {
+          resizeWidth: 360,
+          resizeQuality: "low",
+        }).catch(() =>
+          createImageBitmap(file, { resizeWidth: 160, resizeQuality: "low" }),
+        )
+      : createImageBitmap(file)
+  ).catch(() => {
+    throw Error(
+      avatar
+        ? "Can't open this photo. Try a smaller photo or a cropped screenshot."
+        : "Can't open this photo. Try another one.",
+    );
   });
+  const canvas = document.createElement("canvas");
   try {
     const { width: w, height: h } = image;
     const sw = avatar ? Math.min(w, h) : w;
     const sh = avatar ? sw : h;
-    const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) throw Error("Your browser could not resize this photo.");
     const scale = Math.min(1, (avatar ? 360 : 1680) / Math.max(sw, sh));
@@ -45,5 +59,6 @@ export async function preparePhoto(file: Blob, avatar = false) {
     throw Error("Choose a smaller image.");
   } finally {
     image.close();
+    if (avatar) canvas.width = canvas.height = 0;
   }
 }
