@@ -111,10 +111,7 @@ export function CallView({ call, calls }: { call: Call; calls: Calls }) {
       ref={ref}
       className="call"
       aria-label="Call"
-      onCancel={(e) => {
-        e.preventDefault();
-        calls.end();
-      }}
+      onCancel={(e) => e.preventDefault()}
     >
       <div className={"feeds " + (call.video ? "" : "voice")}>
         {call.remote && <Feed stream={call.remote} />}

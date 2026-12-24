@@ -347,6 +347,7 @@ export function Composer({
         <button
           className="send"
           title="Stop recording"
+          data-close-on-back="recording"
           onClick={() => finish()}
         >
           <Square size={18} />
@@ -403,6 +404,7 @@ export function Composer({
               type="button"
               className="icon"
               title="Cancel reply"
+              data-close-on-back="reply"
               onClick={clearReply}
             >
               <X />
@@ -446,6 +448,7 @@ export function Composer({
             <button
               className="icon"
               title="Remove attachment"
+              data-close-on-back="attachment"
               disabled={sending}
               type="button"
               onClick={() => {
@@ -488,6 +491,7 @@ export function Composer({
                 type="button"
                 className="icon"
                 title="Close picker"
+                data-close-on-back="picker"
                 onClick={() => open(null)}
               >
                 <X />

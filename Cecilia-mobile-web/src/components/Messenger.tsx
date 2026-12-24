@@ -6,7 +6,10 @@ import {
 } from "react";
 import {
   AtSign,
+  ArrowLeft,
   MessagesSquare,
+  Heart,
+  FolderOpen,
   CircleDashed,
   CircleUserRound,
   ContactRound,
@@ -53,6 +56,7 @@ import {
 import { Room, type Friend } from "@/lib/chat/room";
 import { errorText, type Identity, type Profile } from "@/lib/chat/types";
 import { Logo } from "./Logo";
+import { usePageHistory } from "./usePageHistory";
 import { Avatar, Dialog, formatTime } from "./Shared";
 import { CallView } from "./CallView";
 import { Management, Blocked } from "./Management";
@@ -80,6 +84,7 @@ type Props = {
   exit: () => Promise<void>;
   reset: () => void;
 };
+const chatFilters = ["All", "Unread", "Favorites", "Archived"] as const;
 type Panel =
   | "privacy"
   | "qr"
@@ -96,6 +101,7 @@ type Panel =
   | "delete"
   | "recovery"
   | "details"
+  | "shared"
   | "remove"
   | "welcome"
   | null;
@@ -129,14 +135,17 @@ export function Messenger({
   const [me, setMe] = useState(initial);
   const [draftPhoto, preview] = useState<string | null>();
   const defaults = useAppearance(initial);
-  const [archived, archive] = useState(false);
+  const [chatFilter, setChatFilter] =
+    useState<(typeof chatFilters)[number]>("All");
+  const [favorites, setFavorites] = useState(() =>
+    readList(me.id, "favorites"),
+  );
   const [locked, lock] = useState(
     () => !!localStorage.getItem(pref(me.id, "pin")),
   );
   const [archives, setArchives] = useState(() => readList(me.id, "archive"));
   const [marked, mark] = useState(() => readList(me.id, "unread"));
   const [locks, setLocks] = useState(() => readList(me.id, "locked"));
-  const [unread, filterUnread] = useState(false);
   const savedPins = "mayfly-pins:" + me.id;
   const [pins, setPins] = useState<string[]>(() =>
     JSON.parse(localStorage.getItem(savedPins) || "[]"),
@@ -212,6 +221,8 @@ export function Messenger({
         return;
       if (locks.includes(data.peer)) return;
       tabTo("Chats");
+      setChatFilter("All");
+      setFilter("");
       setPanel(null);
       room.select(data.peer);
     };
@@ -302,6 +313,37 @@ export function Messenger({
     if (marked.includes(target)) flip("unread", marked, mark, target);
     room.select(target);
   }
+  const previousPage = usePageHistory(tab, id, {
+    locked,
+    restore(page) {
+      setError("");
+      setPanel(null);
+      tabTo(page.tab);
+      if (
+        page.peer &&
+        friends.some((f) => f.id === page.peer && f.status === "chat")
+      ) {
+        chooseChat(page.peer);
+      } else {
+        room.select(null);
+      }
+    },
+    dismissFilter() {
+      if (id) return false;
+      if (filter) {
+        setFilter("");
+        return true;
+      }
+      if (tab === "Chats" && chatFilter !== "All") {
+        setChatFilter("All");
+        return true;
+      }
+      return false;
+    },
+    backAtHome() {
+      room.notify("Press Back again to leave Cecilia");
+    },
+  });
   function flip(
     key: string,
     values: string[],
@@ -317,8 +359,7 @@ export function Messenger({
   function navigate(next: string) {
     tabTo(next);
     setFilter("");
-    filterUnread(false);
-    archive(false);
+    setChatFilter("All");
     room.select(null);
   }
   const navigation = [
@@ -398,8 +439,11 @@ export function Messenger({
   const matched = friends
     .filter(
       (p) =>
-        (tab !== "Chats" || archives.includes(p.id) === archived) &&
-        (!unread ||
+        (tab !== "Chats" ||
+          archives.includes(p.id) === (chatFilter === "Archived")) &&
+        (chatFilter !== "Favorites" ||
+          (p.status === "chat" && favorites.includes(p.id))) &&
+        (chatFilter !== "Unread" ||
           p.unread ||
           marked.includes(p.id) ||
           p.status === "request") &&
@@ -458,6 +502,15 @@ export function Messenger({
       >
         <aside>
           <header className="bar">
+            {tab !== "Chats" && !paired && !peer && (
+              <button
+                className="icon tabBack"
+                title="Previous page"
+                onClick={() => previousPage(() => navigate("Chats"))}
+              >
+                <ArrowLeft />
+              </button>
+            )}
             <span className="wordmark grow">
               <Logo className="size-8" />
               Cecilia
@@ -635,34 +688,20 @@ export function Messenger({
                   </div>
                 )}
                 {tab === "Chats" && !paired && friends.length > 0 && (
-                  <div className="row filters">
-                    <button
-                      aria-pressed={!unread && !archived}
-                      onClick={() => {
-                        filterUnread(false);
-                        archive(false);
-                      }}
-                    >
-                      All
-                    </button>
-                    <button
-                      aria-pressed={unread}
-                      onClick={() => {
-                        filterUnread(true);
-                        archive(false);
-                      }}
-                    >
-                      Unread
-                    </button>
-                    <button
-                      aria-pressed={archived}
-                      onClick={() => {
-                        archive(!archived);
-                        filterUnread(false);
-                      }}
-                    >
-                      Archived
-                    </button>
+                  <div
+                    className="row filters"
+                    role="group"
+                    aria-label="Filter chats"
+                  >
+                    {chatFilters.map((label) => (
+                      <button
+                        key={label}
+                        aria-pressed={chatFilter === label}
+                        onClick={() => setChatFilter(label)}
+                      >
+                        {label}
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
@@ -739,19 +778,28 @@ export function Messenger({
                     {!paired && !matched.length && !loading && (
                       <div className="sideEmpty">
                         <p>
-                          {unread
-                            ? "You're all caught up"
-                            : filter
-                              ? "No matching chats"
-                              : archived
-                                ? "No archived chats"
-                                : "Your private conversations will appear here."}
+                          {filter
+                            ? "No matching chats"
+                            : chatFilter === "Unread"
+                              ? "You're all caught up"
+                              : chatFilter === "Favorites"
+                                ? "Open a chat, tap the name and choose Add to favorites."
+                                : chatFilter === "Archived"
+                                  ? "No archived chats"
+                                  : "Your private conversations will appear here."}
                         </p>
-                        {!filter && !unread && local && !accounts && (
-                          <a href="/" target="_blank" rel="noopener noreferrer">
-                            Open a second test tab
-                          </a>
-                        )}
+                        {!filter &&
+                          chatFilter === "All" &&
+                          local &&
+                          !accounts && (
+                            <a
+                              href="/"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              Open a second test tab
+                            </a>
+                          )}
                       </div>
                     )}
                     {matched.map((p) =>
@@ -782,8 +830,20 @@ export function Messenger({
                             {p.last && Date.parse(p.last.expires) > now && (
                               <time>{formatTime(p.last.created)}</time>
                             )}
-                            {pins.includes(p.id) && (
-                              <Pin size={14} aria-label="Pinned" />
+                            {(pins.includes(p.id) ||
+                              favorites.includes(p.id)) && (
+                              <span className="chatFlags">
+                                {favorites.includes(p.id) && (
+                                  <Heart
+                                    size={13}
+                                    fill="currentColor"
+                                    aria-label="Favorite"
+                                  />
+                                )}
+                                {pins.includes(p.id) && (
+                                  <Pin size={14} aria-label="Pinned" />
+                                )}
+                              </span>
                             )}
                             {(!!p.unread || marked.includes(p.id)) && (
                               <b>{p.unread || "•"}</b>
@@ -856,6 +916,8 @@ export function Messenger({
                 history={history}
                 now={now}
                 info={() => show("details")}
+                back={() => previousPage(() => room.select(null), true)}
+                library={panel === "shared"}
                 appearance={panel === "appearance"}
                 defaults={defaults.look}
                 close={close}
@@ -919,7 +981,8 @@ export function Messenger({
                 chooseChat(target);
                 room.refresh();
                 fill("");
-                if (profileParam) window.history.replaceState(null, "", "/");
+                if (profileParam)
+                  window.history.replaceState(window.history.state, "", "/");
               });
             }}
           >
@@ -1278,6 +1341,33 @@ export function Messenger({
             </div>
           </div>
           {peer.about && <p>{peer.about}</p>}
+          <button className="option" onClick={() => show("shared")}>
+            <FolderOpen />
+            Media, links and files
+            <ChevronRight />
+          </button>
+          {!paired && (
+            <button
+              className="option"
+              onClick={() => {
+                const removing = favorites.includes(peer.id);
+                flip("favorites", favorites, setFavorites, peer.id);
+                close();
+                room.notify(
+                  removing
+                    ? "Removed from favorites"
+                    : "Added to favorites on this device",
+                );
+              }}
+            >
+              <Heart
+                fill={favorites.includes(peer.id) ? "currentColor" : "none"}
+              />
+              {favorites.includes(peer.id)
+                ? "Remove from favorites"
+                : "Add to favorites"}
+            </button>
+          )}
           <button className="option" onClick={() => show("appearance")}>
             <Palette />
             Wallpaper and theme

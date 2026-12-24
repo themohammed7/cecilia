@@ -1004,11 +1004,15 @@ dialog::backdrop {
 }
 .filters {
   margin-top: 12px;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 3px;
+  justify-content: space-between;
 }
 .filters button {
-  font-size: 0.87rem;
-  padding: 6px 14px;
+  min-width: 38px;
+  font-size: 0.79rem;
+  min-height: 36px;
+  padding: 5px 7px;
   border-radius: 30px;
   background: var(--tint);
   color: var(--muted);
@@ -1018,7 +1022,17 @@ dialog::backdrop {
   color: var(--accent);
   font-weight: 650;
 }
-.read > svg {
+.tabBack {
+  margin-left: -9px;
+}
+.tabBack svg {
+  height: 23px;
+  width: 23px;
+}
+.chatFlags {
+  display: flex;
+  gap: 5px;
+  justify-content: flex-end;
   margin: 3px 0 0 auto;
   color: var(--accent);
 }
@@ -2070,7 +2084,7 @@ dialog:has(.themeStudio) {
     margin-bottom: 12px;
   }
   .filters button {
-    padding: 6px 11px;
+    padding: 6px 7px;
   }
   .thread .bar {
     padding-left: 3px;
@@ -2147,4 +2161,190 @@ dialog:has(.themeStudio) {
   color: white;
   background: #0009;
   border-radius: 0 0 6px 6px;
+}
+
+.openPhoto {
+  display: block;
+  max-width: 100%;
+}
+.latestAnchor {
+  position: relative;
+  height: 0;
+  z-index: 1;
+}
+.jumpLatest {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  padding: 11px;
+  gap: 6px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  border-radius: 24px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 12px var(--shadow);
+  color: var(--accent);
+}
+dialog:has(.collection),
+dialog:has(.mediaStage) {
+  width: min(545px, calc(100vw - 22px));
+}
+dialog:has(.mediaStage) {
+  width: min(760px, calc(100vw - 22px));
+}
+.collection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.collection .field input {
+  height: 40px;
+  min-width: 0;
+}
+.collectionTabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--tint);
+  border-radius: 14px;
+  padding: 4px;
+}
+.collectionTabs button {
+  border-radius: 11px;
+  min-height: 38px;
+  font-weight: 650;
+  font-size: 0.87rem;
+  color: var(--muted);
+}
+.collectionTabs button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--accent);
+}
+.itemList {
+  max-height: 48dvh;
+  min-height: min(23dvh, 140px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.collectionRow {
+  width: 100%;
+  text-align: left;
+  padding: 10px 4px;
+  min-height: 66px;
+  border-bottom: 1px solid var(--line);
+}
+.collectionRow:hover {
+  background: var(--hover);
+}
+.collectionRow > svg:first-child {
+  color: var(--accent);
+  width: 22px;
+}
+.collectionRow svg {
+  display: inline-block;
+}
+.collectionRow strong,
+.collectionRow span,
+.mediaControl strong,
+.mediaControl small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mediaControl .grow,
+.collectionRow .grow {
+  min-width: 0;
+}
+.collectionRow small,
+.mediaControl small {
+  margin-top: 3px;
+  font-size: 0.79rem;
+}
+.collectionRow a span {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.collectionRow a:hover strong {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.tiles button {
+  border-radius: 12px;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 4px;
+  aspect-ratio: 1;
+  background: var(--tint);
+  font-size: 0.75rem;
+}
+.tiles span {
+  max-width: 95%;
+}
+.tiles small {
+  font-size: 0.68rem;
+}
+.tiles img,
+.tiles video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tiles .tileBadge {
+  position: absolute;
+  bottom: 5px;
+  left: 5px;
+  padding: 4px;
+  background: #0a112d99;
+  color: white;
+  border-radius: 12px;
+}
+.mediaStage {
+  background: #080b19;
+  display: grid;
+  place-items: center;
+  min-height: 30dvh;
+  border-radius: 15px;
+  overflow: hidden;
+}
+.mediaStage img,
+.mediaStage video {
+  object-fit: contain;
+  max-width: 100%;
+  max-height: 58dvh;
+}
+.mediaStage img {
+  touch-action: pan-y pinch-zoom;
+}
+.mediaActions .option {
+  justify-content: center;
+  text-align: center;
+}
+.collection footer small {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 370px) {
+  .collectionTabs button {
+    font-size: 0.77rem;
+  }
+  .mediaActions {
+    gap: 2px;
+  }
+  .mediaActions .option {
+    padding: 6px;
+    font-size: 0.87rem;
+  }
+  .filters button {
+    padding-inline: 6px;
+  }
 }

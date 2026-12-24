@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowDown,
   Ban,
   Reply,
   Copy,
@@ -23,6 +24,7 @@ import {
 } from "lucide-react";
 import { Appearance, useAppearance } from "./Appearance";
 import { documentType, extension, sizeLabel } from "@/lib/chat/attachments";
+import { SharedItems, LinkedText } from "./SharedItems";
 import { Composer } from "./Composer";
 import { Avatar, Dialog, formatTime } from "./Shared";
 import { errorText, type Contact } from "@/lib/chat/types";
@@ -125,6 +127,8 @@ function ViewOnce({
   );
 }
 function Attachment({
+  source,
+  view,
   room,
   peer,
   m,
@@ -132,6 +136,8 @@ function Attachment({
   room: Room;
   peer: Contact;
   m: Message;
+  source: (id: string, url?: string) => void;
+  view: (id: string) => void;
 }) {
   const [url, setUrl] = useState("");
   const [failure, setFailure] = useState(false);
@@ -166,6 +172,15 @@ function Attachment({
     // Message ids are immutable. A sync can update read receipts without changing the file.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room, m.id, peer.id, retry, auto]);
+  useEffect(() => {
+    if (
+      !url ||
+      !(info.type.startsWith("image/") || info.type.startsWith("video/"))
+    )
+      return;
+    source(m.id, url);
+    return () => source(m.id);
+  }, [m.id, url, source, info.type]);
   if (doc) {
     const badge = extension(info.name).toUpperCase();
     const card = (
@@ -227,14 +242,18 @@ function Attachment({
   return (
     <div className={info.sticker ? "media stickerMedia" : "media"}>
       {info.type.startsWith("image/") ? (
-        <a href={url} target="_blank" rel="noopener noreferrer">
+        <button
+          className="openPhoto"
+          title="View image"
+          onClick={() => view(m.id)}
+        >
           {/* eslint-disable-next-line @next/next/no-img-element -- Private blob URLs are only readable on this device. */}
           <img
             src={url}
             alt={info.sticker ? "Sticker · " + info.name : info.name}
             onError={() => setUnsupported(true)}
           />
-        </a>
+        </button>
       ) : info.type.startsWith("video/") ? (
         <video
           src={url}
@@ -281,6 +300,8 @@ type Props = {
   history: Message[];
   now: number;
   info: () => void;
+  library: boolean;
+  back: () => void;
   appearance: boolean;
   defaults: import("./Appearance").Style;
   close: () => void;
@@ -291,12 +312,58 @@ export function Thread({
   history,
   now,
   info,
+  library,
+  back,
   appearance,
   defaults,
   close,
 }: Props) {
   const view = useAppearance(room.me, peer.id, defaults);
   const [selected, pick] = useState("");
+  const [photo, viewPhoto] = useState("");
+  const [sources, setSources] = useState(() => new Map<string, string>());
+  const source = useCallback(
+    (id: string, url?: string) =>
+      setSources((prev) => {
+        const next = new Map(prev);
+        if (url) next.set(id, url);
+        else next.delete(id);
+        return next;
+      }),
+    [],
+  );
+  const lastTap = useRef<{
+    id: string;
+    at: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  function quickHeart(m: Message, e: React.MouseEvent<HTMLDivElement>) {
+    if (
+      m.deleted ||
+      m.once_only ||
+      m.sender_old_pub ||
+      m.target_old_pub ||
+      e.detail === 0 ||
+      (e.target as Element).closest("a,button,video,audio,input")
+    )
+      return;
+    const prev = lastTap.current;
+    const at = e.timeStamp;
+    lastTap.current = { id: m.id, at, x: e.clientX, y: e.clientY };
+    if (
+      !prev ||
+      prev.id !== m.id ||
+      at - prev.at > 350 ||
+      Math.hypot(e.clientX - prev.x, e.clientY - prev.y) > 30
+    )
+      return;
+    lastTap.current = null;
+    if (m.mine !== "❤️")
+      void room
+        .react(peer, m, "❤️")
+        .catch((err) => room.notify(errorText(err)));
+  }
   const item = history.find((m) => m.id === selected);
   const [forward, sendTo] = useState(false);
   const [filter, filterBy] = useState("");
@@ -334,6 +401,36 @@ export function Thread({
   const list = useRef<HTMLDivElement>(null);
   const near = useRef(true);
   const tail = history.at(-1);
+  const [awayAfter, away] = useState<string | null>(null);
+  const lastIndex = awayAfter
+    ? history.findIndex((m) => m.id === awayAfter)
+    : -1;
+  const waiting =
+    lastIndex === -1
+      ? 0
+      : history
+          .slice(lastIndex + 1)
+          .filter((m) => !m.deleted && m.sender !== room.me.id).length;
+  function jump(id: string) {
+    filterBy("");
+    setSearch(null);
+    viewPhoto("");
+    if (library) close();
+    requestAnimationFrame(() => {
+      const row = document.getElementById("note-" + id);
+      if (!row || !list.current?.contains(row)) return;
+      row.scrollIntoView({ block: "center" });
+      row.querySelector<HTMLElement>(".bubble")?.focus({ preventScroll: true });
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+        row.animate(
+          [
+            { backgroundColor: "var(--hover)" },
+            { backgroundColor: "transparent" },
+          ],
+          { duration: 1200 },
+        );
+    });
+  }
   useEffect(() => {
     const el = list.current;
     if (!el || search !== null) return;
@@ -364,11 +461,7 @@ export function Thread({
   return (
     <>
       <header className="bar">
-        <button
-          title="Back to chats"
-          className="icon back"
-          onClick={() => room.select(null)}
-        >
+        <button title="Back to chats" className="icon back" onClick={back}>
           <ArrowLeft />
         </button>
         <button className="row peer" onClick={info} title="Chat details">
@@ -443,6 +536,7 @@ export function Thread({
           <button
             className="icon"
             title="Close search"
+            data-close-on-back="search"
             onClick={() => {
               filterBy("");
               setSearch(null);
@@ -459,6 +553,8 @@ export function Thread({
         onScroll={(e) => {
           const el = e.currentTarget;
           near.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+          if (near.current) away(null);
+          else if (search === null && tail) away((last) => last ?? tail.id);
         }}
       >
         <div className="history">
@@ -518,6 +614,7 @@ export function Thread({
                       pick(m.id);
                     }
                   }}
+                  onClick={(e) => quickHeart(m, e)}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     clearTimeout(hold.current);
@@ -564,17 +661,7 @@ export function Thread({
                     <button
                       className="quote"
                       disabled={!original}
-                      onClick={() => {
-                        setSearch(null);
-                        requestAnimationFrame(() =>
-                          document
-                            .getElementById("note-" + original?.id)
-                            ?.scrollIntoView({
-                              block: "center",
-                              behavior: "smooth",
-                            }),
-                        );
-                      }}
+                      onClick={() => original && jump(original.id)}
                     >
                       {original && (
                         <strong>
@@ -588,23 +675,18 @@ export function Thread({
                     (m.once_only ? (
                       <ViewOnce room={room} peer={peer} m={m} />
                     ) : (
-                      <Attachment room={room} peer={peer} m={m} />
+                      <Attachment
+                        room={room}
+                        peer={peer}
+                        m={m}
+                        source={source}
+                        view={viewPhoto}
+                      />
                     ))}
                   {m.content.text && (
                     <p>
                       {m.deleted && <Ban size={15} aria-hidden="true" />}
-                      {/^https:\/\/[^\s]+$/i.test(m.content.text) ? (
-                        <a
-                          className="sharedLink"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          href={m.content.text}
-                        >
-                          {m.content.text}
-                        </a>
-                      ) : (
-                        m.content.text
-                      )}
+                      <LinkedText text={m.content.text} />
                     </p>
                   )}
                   <div className="meta">
@@ -639,6 +721,39 @@ export function Thread({
           })}
         </div>
       </div>
+      {awayAfter && search === null && (
+        <div className="latestAnchor">
+          <button
+            className="jumpLatest row"
+            title="Jump to latest"
+            onClick={() => {
+              const el = list.current;
+              if (el) {
+                near.current = true;
+                el.scrollTop = el.scrollHeight;
+              }
+              away(null);
+            }}
+          >
+            {waiting > 0 && <span>{waiting} new</span>}
+            <ArrowDown size={19} />
+          </button>
+        </div>
+      )}
+      {(library ||
+        (photo && history.some((m) => m.id === photo && !m.deleted))) && (
+        <SharedItems
+          history={history}
+          peer={peer}
+          room={room}
+          sources={sources}
+          stars={stars}
+          initial={photo || undefined}
+          close={photo ? () => viewPhoto("") : close}
+          back={photo ? () => viewPhoto("") : info}
+          jump={jump}
+        />
+      )}
       <Composer
         room={room}
         peer={peer}

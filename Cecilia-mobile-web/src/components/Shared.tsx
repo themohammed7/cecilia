@@ -51,10 +51,12 @@ export function Avatar({
 export function Dialog({
   title,
   close,
+  back,
   children,
 }: {
   title: string;
   close: () => void;
+  back?: () => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -69,7 +71,7 @@ export function Dialog({
       aria-label={title}
       onCancel={(e) => {
         e.preventDefault();
-        close();
+        (back ?? close)();
       }}
       onClick={(e) => {
         if (e.target === ref.current) close();
