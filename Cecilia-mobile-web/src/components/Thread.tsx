@@ -379,10 +379,6 @@ export function Thread({
     (m) => m.id === pinned && !m.deleted && !m.once_only,
   );
   const [date, onDate] = useState("");
-  const [unread] = useState(() => peer.unread);
-  const unreadStart = history
-    .filter((m) => !m.deleted && m.target === room.me.id)
-    .at(-unread)?.id;
   const [stars, star] = useState(() => readList(key, "stars"));
   const start = useRef([0, 0]);
   const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -674,9 +670,6 @@ export function Thread({
                       ? "Today"
                       : new Date(m.created).toLocaleDateString()}
                   </time>
-                )}
-                {unread > 0 && m.id === unreadStart && search === null && (
-                  <div className="unreadHere">Unread messages</div>
                 )}
                 <div
                   className={

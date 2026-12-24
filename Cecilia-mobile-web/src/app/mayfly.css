@@ -2775,12 +2775,3 @@ dialog.activeCall {
   min-width: 0;
   max-width: 48%;
 }
-.unreadHere {
-  padding: 6px 12px;
-  border-radius: 14px;
-  margin: 6px auto;
-  font-size: 13px;
-  font-weight: 650;
-  color: var(--accent);
-  background: var(--surface);
-}
