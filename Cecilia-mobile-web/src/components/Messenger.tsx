@@ -8,6 +8,7 @@ import {
   AtSign,
   MessagesSquare,
   CircleDashed,
+  CircleUserRound,
   ContactRound,
   Phone,
   Video,
@@ -91,7 +92,6 @@ type Panel =
   | "themes"
   | "appearance"
   | "invite"
-  | "account"
   | "notifications"
   | "delete"
   | "recovery"
@@ -129,7 +129,6 @@ export function Messenger({
   const [me, setMe] = useState(initial);
   const [draftPhoto, preview] = useState<string | null>();
   const defaults = useAppearance(initial);
-  const [tab, tabTo] = useState("Chats");
   const [archived, archive] = useState(false);
   const [locked, lock] = useState(
     () => !!localStorage.getItem(pref(me.id, "pin")),
@@ -159,6 +158,7 @@ export function Messenger({
   const params = new URLSearchParams(location.search);
   const profileParam = params.get("chat") ?? "";
   const adminLink = !paired && params.get("admin") === "1";
+  const [tab, tabTo] = useState(adminLink && !created ? "Profile" : "Chats");
   const [panel, setPanel] = useState<Panel>(
     created ? "welcome" : adminLink ? "manage" : profileParam ? "invite" : null,
   );
@@ -253,7 +253,8 @@ export function Messenger({
         // All management actions are still authorized by the database.
       }
     };
-    if (panel === "account" || panel === "manage") void refreshRole();
+    if (tab === "Profile" && (panel === null || panel === "manage"))
+      void refreshRole();
     window.addEventListener("focus", refreshRole);
     document.addEventListener("visibilitychange", refreshRole);
     return () => {
@@ -261,7 +262,7 @@ export function Messenger({
       window.removeEventListener("focus", refreshRole);
       document.removeEventListener("visibilitychange", refreshRole);
     };
-  }, [locked, me.id, panel]);
+  }, [locked, me.id, panel, tab]);
   useEffect(() => {
     const screen = () => {
       document.documentElement.classList.toggle(
@@ -325,6 +326,7 @@ export function Messenger({
     ["Updates", CircleDashed],
     ["Contacts", ContactRound],
     ["Calls", Phone],
+    ["Profile", CircleUserRound],
   ] as const;
   const logs = tab === "Calls" ? callLog(me.id) : [];
   const nav = !paired && (
@@ -445,7 +447,15 @@ export function Messenger({
       ].join(" ")}
       style={defaults.appStyle}
     >
-      <div className={"shell " + (peer ? "selected" : "")}>
+      <div
+        className={
+          tab === "Profile"
+            ? "shell profileMode"
+            : peer
+              ? "shell selected"
+              : "shell"
+        }
+      >
         <aside>
           <header className="bar">
             <span className="wordmark grow">
@@ -464,231 +474,365 @@ export function Messenger({
             {paired && toggle}
           </header>
           {announcement && <div className="notice">{announcement}</div>}
-          <div className="sideHead">
-            <header>
-              <h2 className="grow">{tab}</h2>
-              {!paired && (
-                <button
-                  title="New chat"
-                  className="send"
-                  onClick={() => show("invite")}
-                >
-                  <Plus />
-                </button>
-              )}
-            </header>
-            {(tab === "Chats" || tab === "Contacts") && (
-              <div className="field">
-                <Search />
-                <input
-                  placeholder="Search chats"
-                  aria-label="Search chats"
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                />
-              </div>
-            )}
-            {tab === "Chats" && !paired && friends.length > 0 && (
-              <div className="row filters">
-                <button
-                  aria-pressed={!unread && !archived}
-                  onClick={() => {
-                    filterUnread(false);
-                    archive(false);
-                  }}
-                >
-                  All
-                </button>
-                <button
-                  aria-pressed={unread}
-                  onClick={() => {
-                    filterUnread(true);
-                    archive(false);
-                  }}
-                >
-                  Unread
-                </button>
-                <button
-                  aria-pressed={archived}
-                  onClick={() => {
-                    archive(!archived);
-                    filterUnread(false);
-                  }}
-                >
-                  Archived
-                </button>
-              </div>
-            )}
-          </div>
-          <div className="contacts">
-            {tab === "Updates" ? (
-              stories ? (
-                <Updates
-                  room={room}
-                  friends={friends}
-                  openChat={(target) => {
-                    navigate("Chats");
-                    chooseChat(target);
-                  }}
-                />
-              ) : (
-                <p className="sideEmpty">Updates are paused.</p>
-              )
-            ) : tab === "Calls" ? (
-              <>
-                <small className="sectionLabel">
-                  Recent calls on this browser
-                </small>
-                {!logs.length && (
-                  <div className="sideEmpty">No recent calls</div>
-                )}
-                {logs.map((entry) => {
-                  const f = friends.find((p) => p.id === entry.peer);
-                  if (!f) return null;
-                  return (
-                    <button
-                      className="contact row"
-                      key={entry.id}
-                      onClick={() => room.calls.start(f, entry.video)}
-                    >
-                      <Avatar person={f} />
-                      <div className="grow truncate">
-                        <strong>{f.name}</strong>
-                        <small>
-                          {entry.label} · {new Date(entry.at).toLocaleString()}
-                        </small>
-                      </div>
-                      {entry.video ? <Video /> : <Phone />}
-                    </button>
-                  );
-                })}
-                {!!logs.length && (
-                  <button
-                    className="textButton"
-                    onClick={() => {
-                      localStorage.removeItem("calls:" + me.id);
-                      room.refresh();
-                    }}
-                  >
-                    Clear history
+          {tab === "Profile" ? (
+            <div className="profilePage">
+              <section
+                className="profileOverview"
+                aria-labelledby="profileTitle"
+              >
+                <h2 id="profileTitle">Profile</h2>
+                <div className="profileGroup">
+                  <div className="profileDetails">
+                    {name}
+                    {me.email && <small>{me.email}</small>}
+                    {me.about && <p>{me.about}</p>}
+                  </div>
+                  <button className="option" onClick={() => show("edit")}>
+                    <UserRoundPen />
+                    Edit profile
+                    <ChevronRight />
                   </button>
-                )}
-              </>
-            ) : (
-              <>
-                {tab === "Contacts" && (
                   <button className="option" onClick={() => show("qr")}>
                     <QrCode />
                     My contact code
+                    <ChevronRight />
+                  </button>
+                </div>
+                {me.admin && (
+                  <button
+                    className="option dashboardLink"
+                    onClick={() => show("manage")}
+                  >
+                    <ShieldCheck />
+                    Admin dashboard
+                    <ChevronRight />
                   </button>
                 )}
-                {paired && !matched.length && (
-                  <div className="sideEmpty">
-                    {filter
-                      ? "No matching chats"
-                      : "Waiting for the other device…"}
-                  </div>
+                {local && me.canActivate && !me.admin && (
+                  <button className="option" onClick={() => show("activate")}>
+                    <Shield />
+                    Activate admin
+                    <ChevronRight />
+                  </button>
                 )}
-                {!paired && !matched.length && !loading && (
-                  <div className="sideEmpty">
-                    <p>
-                      {unread
-                        ? "You're all caught up"
-                        : filter
-                          ? "No matching chats"
-                          : archived
-                            ? "No archived chats"
-                            : "Your private conversations will appear here."}
-                    </p>
-                    {!filter && !unread && local && !accounts && (
-                      <a href="/" target="_blank" rel="noopener noreferrer">
-                        Open a second test tab
-                      </a>
-                    )}
-                  </div>
-                )}
-                {matched.map((p) =>
-                  p.status === "chat" ? (
+              </section>
+              <section className="preferences" aria-labelledby="settingsTitle">
+                <h2 id="settingsTitle">Settings</h2>
+                <div className="profileGroup">
+                  {!local && (
                     <button
-                      key={p.id}
-                      className={"contact row " + (p.id === id ? "active" : "")}
-                      onClick={() => chooseChat(p.id)}
+                      className="option"
+                      onClick={() => show("notifications")}
                     >
-                      <Avatar person={p} />
-                      <div className="grow truncate">
-                        <strong>{p.name}</strong>
-                        <small className="truncate">
-                          {locks.includes(p.id)
-                            ? "Locked chat"
-                            : tab === "Contacts"
-                              ? "@" + p.handle
-                              : p.typing && Date.parse(p.typing) > now
-                                ? "Typing…"
-                                : p.last && Date.parse(p.last.expires) > now
-                                  ? p.preview
-                                  : "@" + p.handle}
-                        </small>
-                      </div>
-                      <div className="read">
-                        {p.last && Date.parse(p.last.expires) > now && (
-                          <time>{formatTime(p.last.created)}</time>
-                        )}
-                        {pins.includes(p.id) && (
-                          <Pin size={14} aria-label="Pinned" />
-                        )}
-                        {(!!p.unread || marked.includes(p.id)) && (
-                          <b>{p.unread || "•"}</b>
-                        )}
-                      </div>
+                      <Bell /> Notifications <ChevronRight />
                     </button>
-                  ) : (
-                    <div className="contact row" key={p.id}>
-                      <Avatar person={p} />
-                      <div className="grow truncate">
-                        <strong>{p.name}</strong>
-                        <small>@{p.handle}</small>
-                        <small>
-                          {p.status === "sent"
-                            ? "Invite sent"
-                            : "Wants to chat"}
-                        </small>
-                      </div>
-                      {p.status === "request" && (
-                        <button
-                          disabled={busy}
-                          title="Accept invitation"
-                          className="icon good"
-                          onClick={() => respond(p, true)}
-                        >
-                          <Check />
-                        </button>
-                      )}
-                      <button
-                        disabled={busy}
-                        title={
-                          p.status === "sent"
-                            ? "Cancel invitation"
-                            : "Decline invitation"
-                        }
-                        className="icon"
-                        onClick={() => respond(p, false)}
-                      >
-                        <X />
-                      </button>
-                    </div>
-                  ),
+                  )}
+                  <button className="option" onClick={() => show("themes")}>
+                    <Palette />
+                    Themes and wallpapers <ChevronRight />
+                  </button>
+                  <div className="row modeRow">
+                    <span className="grow">Light or dark mode</span>
+                    {toggle}
+                  </div>
+                </div>
+                <h3>Privacy and security</h3>
+                <div className="profileGroup">
+                  <button className="option" onClick={() => show("privacy")}>
+                    <Fingerprint />
+                    Privacy and devices
+                    <ChevronRight />
+                  </button>
+                  <button className="option" onClick={() => show("blocked")}>
+                    <Ban />
+                    Blocked contacts
+                    <ChevronRight />
+                  </button>
+                  <button className="option" onClick={() => show("recovery")}>
+                    <KeyRound />
+                    Recovery code
+                    <ChevronRight />
+                  </button>
+                  {hasPin() && (
+                    <button
+                      className="option"
+                      onClick={() => {
+                        close();
+                        room.select(null);
+                        lock(true);
+                      }}
+                    >
+                      <Lock />
+                      Lock now
+                    </button>
+                  )}
+                </div>
+                <h3>Account</h3>
+                <div className="profileGroup">
+                  {!local && (
+                    <button
+                      className="option"
+                      disabled={!!call || !!pending || busy}
+                      onClick={() =>
+                        run(async () => {
+                          if (!navigator.onLine)
+                            throw Error("Reconnect before updating.");
+                          if (
+                            !window.confirm(
+                              "Reload Cecilia to get the latest version? Unsent drafts in this window will be lost.",
+                            )
+                          )
+                            return;
+                          const registration =
+                            await navigator.serviceWorker?.getRegistration();
+                          await registration?.update();
+                          window.location.reload();
+                        })
+                      }
+                    >
+                      <RefreshCw />
+                      Refresh app
+                    </button>
+                  )}
+                  <button className="option" onClick={() => run(exit)}>
+                    <LogOut />
+                    Log out
+                  </button>
+                  <button
+                    className="option danger"
+                    onClick={() => show("delete")}
+                  >
+                    <Trash2 />
+                    Delete account
+                  </button>
+                </div>
+              </section>
+            </div>
+          ) : (
+            <>
+              <div className="sideHead">
+                <header>
+                  <h2 className="grow">{tab}</h2>
+                  {!paired && (
+                    <button
+                      title="New chat"
+                      className="send"
+                      onClick={() => show("invite")}
+                    >
+                      <Plus />
+                    </button>
+                  )}
+                </header>
+                {(tab === "Chats" || tab === "Contacts") && (
+                  <div className="field">
+                    <Search />
+                    <input
+                      placeholder="Search chats"
+                      aria-label="Search chats"
+                      value={filter}
+                      onChange={(e) => setFilter(e.target.value)}
+                    />
+                  </div>
                 )}
-              </>
-            )}
-          </div>
-          {me.admin && !paired && (
-            <button className="row adminEntry" onClick={() => show("manage")}>
-              <ShieldCheck size={20} />
-              <span className="grow">Admin panel</span>
-              <ChevronRight size={18} />
-            </button>
+                {tab === "Chats" && !paired && friends.length > 0 && (
+                  <div className="row filters">
+                    <button
+                      aria-pressed={!unread && !archived}
+                      onClick={() => {
+                        filterUnread(false);
+                        archive(false);
+                      }}
+                    >
+                      All
+                    </button>
+                    <button
+                      aria-pressed={unread}
+                      onClick={() => {
+                        filterUnread(true);
+                        archive(false);
+                      }}
+                    >
+                      Unread
+                    </button>
+                    <button
+                      aria-pressed={archived}
+                      onClick={() => {
+                        archive(!archived);
+                        filterUnread(false);
+                      }}
+                    >
+                      Archived
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="contacts">
+                {tab === "Updates" ? (
+                  stories ? (
+                    <Updates
+                      room={room}
+                      friends={friends}
+                      openChat={(target) => {
+                        navigate("Chats");
+                        chooseChat(target);
+                      }}
+                    />
+                  ) : (
+                    <p className="sideEmpty">Updates are paused.</p>
+                  )
+                ) : tab === "Calls" ? (
+                  <>
+                    <small className="sectionLabel">
+                      Recent calls on this browser
+                    </small>
+                    {!logs.length && (
+                      <div className="sideEmpty">No recent calls</div>
+                    )}
+                    {logs.map((entry) => {
+                      const f = friends.find((p) => p.id === entry.peer);
+                      if (!f) return null;
+                      return (
+                        <button
+                          className="contact row"
+                          key={entry.id}
+                          onClick={() => room.calls.start(f, entry.video)}
+                        >
+                          <Avatar person={f} />
+                          <div className="grow truncate">
+                            <strong>{f.name}</strong>
+                            <small>
+                              {entry.label} ·{" "}
+                              {new Date(entry.at).toLocaleString()}
+                            </small>
+                          </div>
+                          {entry.video ? <Video /> : <Phone />}
+                        </button>
+                      );
+                    })}
+                    {!!logs.length && (
+                      <button
+                        className="textButton"
+                        onClick={() => {
+                          localStorage.removeItem("calls:" + me.id);
+                          room.refresh();
+                        }}
+                      >
+                        Clear history
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {tab === "Contacts" && (
+                      <button className="option" onClick={() => show("qr")}>
+                        <QrCode />
+                        My contact code
+                      </button>
+                    )}
+                    {paired && !matched.length && (
+                      <div className="sideEmpty">
+                        {filter
+                          ? "No matching chats"
+                          : "Waiting for the other device…"}
+                      </div>
+                    )}
+                    {!paired && !matched.length && !loading && (
+                      <div className="sideEmpty">
+                        <p>
+                          {unread
+                            ? "You're all caught up"
+                            : filter
+                              ? "No matching chats"
+                              : archived
+                                ? "No archived chats"
+                                : "Your private conversations will appear here."}
+                        </p>
+                        {!filter && !unread && local && !accounts && (
+                          <a href="/" target="_blank" rel="noopener noreferrer">
+                            Open a second test tab
+                          </a>
+                        )}
+                      </div>
+                    )}
+                    {matched.map((p) =>
+                      p.status === "chat" ? (
+                        <button
+                          key={p.id}
+                          className={
+                            "contact row " + (p.id === id ? "active" : "")
+                          }
+                          onClick={() => chooseChat(p.id)}
+                        >
+                          <Avatar person={p} />
+                          <div className="grow truncate">
+                            <strong>{p.name}</strong>
+                            <small className="truncate">
+                              {locks.includes(p.id)
+                                ? "Locked chat"
+                                : tab === "Contacts"
+                                  ? "@" + p.handle
+                                  : p.typing && Date.parse(p.typing) > now
+                                    ? "Typing…"
+                                    : p.last && Date.parse(p.last.expires) > now
+                                      ? p.preview
+                                      : "@" + p.handle}
+                            </small>
+                          </div>
+                          <div className="read">
+                            {p.last && Date.parse(p.last.expires) > now && (
+                              <time>{formatTime(p.last.created)}</time>
+                            )}
+                            {pins.includes(p.id) && (
+                              <Pin size={14} aria-label="Pinned" />
+                            )}
+                            {(!!p.unread || marked.includes(p.id)) && (
+                              <b>{p.unread || "•"}</b>
+                            )}
+                          </div>
+                        </button>
+                      ) : (
+                        <div className="contact row" key={p.id}>
+                          <Avatar person={p} />
+                          <div className="grow truncate">
+                            <strong>{p.name}</strong>
+                            <small>@{p.handle}</small>
+                            <small>
+                              {p.status === "sent"
+                                ? "Invite sent"
+                                : "Wants to chat"}
+                            </small>
+                          </div>
+                          {p.status === "request" && (
+                            <button
+                              disabled={busy}
+                              title="Accept invitation"
+                              className="icon good"
+                              onClick={() => respond(p, true)}
+                            >
+                              <Check />
+                            </button>
+                          )}
+                          <button
+                            disabled={busy}
+                            title={
+                              p.status === "sent"
+                                ? "Cancel invitation"
+                                : "Decline invitation"
+                            }
+                            className="icon"
+                            onClick={() => respond(p, false)}
+                          >
+                            <X />
+                          </button>
+                        </div>
+                      ),
+                    )}
+                  </>
+                )}
+              </div>
+            </>
           )}
-          {paired ? (
+          {paired && (
             <div className="contact row profile">
               <Avatar person={me} />
               <div>
@@ -696,67 +840,56 @@ export function Messenger({
                 <small>Temporary account</small>
               </div>
             </div>
-          ) : (
-            <button
-              className="contact row profile"
-              title="My account"
-              onClick={() => show("account")}
-            >
-              <Avatar person={me} />
-              <div className="truncate grow">
-                <strong>{me.name}</strong>
-                <small>@{me.handle}</small>
-              </div>
-              <ChevronRight />
-            </button>
           )}
           {nav}
         </aside>
-        <section
-          className={"thread" + (!peer ? " wall" + defaults.look.wall : "")}
-          style={!peer ? defaults.css : undefined}
-        >
-          {peer ? (
-            <Thread
-              key={peer.id}
-              room={room}
-              peer={peer}
-              history={history}
-              now={now}
-              info={() => show("details")}
-              appearance={panel === "appearance"}
-              defaults={defaults.look}
-              close={close}
-            />
-          ) : (
-            <div className="empty">
-              <div className="orbit">
-                <Logo className="size-20" />
+        {tab !== "Profile" && (
+          <section
+            className={"thread" + (!peer ? " wall" + defaults.look.wall : "")}
+            style={!peer ? defaults.css : undefined}
+          >
+            {peer ? (
+              <Thread
+                key={peer.id}
+                room={room}
+                peer={peer}
+                history={history}
+                now={now}
+                info={() => show("details")}
+                appearance={panel === "appearance"}
+                defaults={defaults.look}
+                close={close}
+              />
+            ) : (
+              <div className="empty">
+                <div className="orbit">
+                  <Logo className="size-20" />
+                </div>
+                <h1>
+                  {friends.length
+                    ? "Choose a chat"
+                    : paired
+                      ? "Waiting for the other device"
+                      : "Start a conversation"}
+                </h1>
+                <p>
+                  {paired
+                    ? "Keep both tabs open during calls. The chat will open automatically when both devices are ready."
+                    : friends.length
+                      ? "Select a private conversation or start a new chat."
+                      : "Share @" +
+                        me.handle +
+                        " with a friend, or add them by username."}
+                </p>
+                {!paired && start}
+                <small className="row">
+                  <LockKeyhole size={14} />
+                  End-to-end encrypted messages
+                </small>
               </div>
-              <h1>
-                {friends.length
-                  ? "Choose a chat"
-                  : paired
-                    ? "Waiting for the other device"
-                    : "Start a conversation"}
-              </h1>
-              <p>
-                {paired
-                  ? "Keep both tabs open during calls. The chat will open automatically when both devices are ready."
-                  : friends.length
-                    ? "Select a private conversation or start a new chat."
-                    : "Share @" +
-                      me.handle +
-                      " with a friend, or add them by username."}
-              </p>
-              {!paired && start}
-              <small className="row">
-                <LockKeyhole size={14} />
-                End-to-end encrypted messages
-              </small>
-            </div>
-          )}
-        </section>
+            )}
+          </section>
+        )}
       </div>
       {(toast || offline || !!pending) && (
         <div role="status" className="toast">
@@ -898,106 +1031,6 @@ export function Messenger({
       {panel === "notifications" && (
         <Notifications owner={me.id} close={close} />
       )}
-      {panel === "account" && (
-        <Dialog title="My account" close={close}>
-          {name}
-          <small className="email">{me.email}</small>
-          {me.about && <p>{me.about}</p>}
-          {me.admin && (
-            <button className="option" onClick={() => show("manage")}>
-              <Shield />
-              Manage users
-            </button>
-          )}
-          {!local && (
-            <button className="option" onClick={() => show("notifications")}>
-              <Bell /> Notifications
-            </button>
-          )}
-          <button className="option" onClick={() => show("edit")}>
-            <UserRoundPen />
-            Edit profile
-          </button>
-          <button className="option" onClick={() => show("themes")}>
-            <Palette />
-            Themes and wallpapers
-          </button>
-          <div className="row">
-            <span className="grow">Light or dark mode</span>
-            {toggle}
-          </div>
-          <button className="option" onClick={() => show("privacy")}>
-            <Fingerprint />
-            Privacy and devices
-          </button>
-          <button className="option" onClick={() => show("qr")}>
-            <QrCode />
-            My contact code
-          </button>
-          {hasPin() && (
-            <button
-              className="option"
-              onClick={() => {
-                close();
-                room.select(null);
-                lock(true);
-              }}
-            >
-              <Lock />
-              Lock now
-            </button>
-          )}
-          {me.canActivate && !me.admin && (
-            <button className="option" onClick={() => show("activate")}>
-              <Shield />
-              Activate admin
-            </button>
-          )}
-          <button className="option" onClick={() => show("blocked")}>
-            <Ban />
-            Blocked contacts
-          </button>
-          <button className="option" onClick={() => show("recovery")}>
-            <KeyRound />
-            Recovery code
-            <ChevronRight />
-          </button>
-          {!local && (
-            <button
-              className="option"
-              disabled={!!call || !!pending || busy}
-              onClick={() =>
-                run(async () => {
-                  if (!navigator.onLine)
-                    throw Error("Reconnect before updating.");
-                  if (
-                    !window.confirm(
-                      "Reload Cecilia to get the latest version? Unsent drafts in this window will be lost.",
-                    )
-                  )
-                    return;
-                  const registration =
-                    await navigator.serviceWorker?.getRegistration();
-                  await registration?.update();
-                  window.location.reload();
-                })
-              }
-            >
-              <RefreshCw />
-              Refresh app
-            </button>
-          )}
-          <button className="option" onClick={() => run(exit)}>
-            <LogOut />
-            Log out
-          </button>
-          <button className="option danger" onClick={() => show("delete")}>
-            <Trash2 />
-            Delete account
-          </button>
-          {alert}
-        </Dialog>
-      )}
       {panel === "manage" &&
         (me.admin ? (
           <Management me={me.id} close={close} />
@@ -1014,7 +1047,13 @@ export function Messenger({
             <button className="primary" onClick={() => location.reload()}>
               Refresh access
             </button>
-            <button className="textButton" onClick={close}>
+            <button
+              className="textButton"
+              onClick={() => {
+                close();
+                navigate("Chats");
+              }}
+            >
               Back to chats
             </button>
           </Dialog>
@@ -1036,9 +1075,7 @@ export function Messenger({
               void run(async () => {
                 await activateAdmin(code);
                 setMe({ ...me, admin: true, canActivate: false });
-                room.notify(
-                  "Admin activated. Open My account to manage users.",
-                );
+                room.notify("Admin activated. Open the dashboard in Profile.");
               });
             }}
           >
@@ -1427,7 +1464,7 @@ export function Messenger({
         <Dialog title={"Block @" + peer.handle + "?"} close={close}>
           <p>
             Hide this conversation and stop messages and calls. Unblock them
-            under My account to resume.
+            under Profile to resume.
           </p>
           {alert}
           <button

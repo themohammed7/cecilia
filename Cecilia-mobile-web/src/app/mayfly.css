@@ -1584,17 +1584,19 @@ dialog:has(.themeStudio) {
 /* Cecilia navigation and privacy controls */
 .dock {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   border-top: 1px solid var(--line);
   padding: 8px 4px max(9px, env(safe-area-inset-bottom));
   background: var(--surface);
   gap: 2px;
 }
 .dock button {
+  min-width: 0;
+  min-height: 46px;
   display: grid;
   justify-items: center;
   gap: 4px;
-  font-size: 0.76rem;
+  font-size: 0.71rem;
   font-weight: 650;
   color: var(--muted);
 }
@@ -1634,19 +1636,139 @@ dialog:has(.themeStudio) {
   margin: 4px 0 0;
   color: var(--muted);
 }
-.adminEntry {
-  flex: none;
-  min-height: 44px;
-  margin: 6px 14px 10px;
-  padding: 9px 13px;
-  border-radius: 13px;
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  color: var(--accent);
+.profileMode aside {
+  grid-column: 1 / -1;
+  border: 0;
+}
+.profilePage,
+.profileOverview,
+.preferences {
+  min-width: 0;
+  min-height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+.profilePage {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.profileOverview,
+.preferences {
+  padding: 6px 16px 24px;
+  overflow-wrap: anywhere;
+}
+.profileOverview h2 {
+  font-size: 2rem;
+  margin: 0 4px 16px;
+}
+.preferences h2,
+.preferences h3 {
+  margin: 0 4px 10px;
+  font-size: 1.08rem;
+  line-height: 1.4;
   font-weight: 700;
+  letter-spacing: -0.015em;
+}
+.preferences h3 {
+  margin-top: 22px;
+}
+.profileGroup {
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  padding: 2px 5px;
+}
+.profileDetails {
+  padding: 15px 10px;
+}
+.profileDetails .identity {
+  gap: 10px;
+}
+.profileDetails .avatar {
+  width: 56px;
+  height: 56px;
+  font-size: 1.45rem;
+}
+.profileDetails > small,
+.profileDetails p {
+  display: block;
+  margin-top: 10px;
+  line-height: 1.4;
+}
+.profileDetails p {
+  font-size: 0.94rem;
+  white-space: pre-wrap;
+}
+.profilePage .option,
+.modeRow {
+  min-height: 50px;
+  padding: 10px 12px;
+  width: 100%;
+  gap: 12px;
+  font-size: 0.96rem;
+  font-weight: 570;
   text-align: left;
 }
-.adminEntry:is(:hover, :focus-visible) {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+.modeRow {
+  padding-block: 3px;
+}
+.profilePage .option {
+  border-radius: 13px;
+}
+.profilePage .profileGroup > * + * {
+  border-top: 1px solid var(--line);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.profileGroup .option:not(.danger) svg:first-child {
+  color: var(--accent);
+}
+.profilePage .option svg:nth-child(2) {
+  margin-left: auto;
+  width: 17px;
+  color: var(--muted);
+}
+.profilePage .dashboardLink {
+  margin-top: 14px;
+  color: var(--accent);
+  font-weight: 700;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.dashboardLink:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--accent) 17%, transparent);
+}
+@media (min-width: 791px) {
+  .profileMode aside {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+  }
+  .profileMode .bar,
+  .profileMode .notice {
+    grid-column: 1;
+  }
+  .profilePage {
+    display: contents;
+  }
+  .profileOverview {
+    grid-area: 3 / 1;
+    overflow-y: auto;
+  }
+  .profileMode .dock {
+    grid-area: 4 / 1;
+  }
+  .preferences {
+    grid-area: 1 / 2 / -1;
+    background: var(--bg);
+    padding: 30px max(28px, (100% - 610px) / 2);
+    border-left: 1px solid var(--line);
+    overflow-y: auto;
+  }
+  .preferences h2 {
+    font-size: 1.75rem;
+    margin-bottom: 20px;
+  }
 }
 .profile {
   padding: 10px 19px;

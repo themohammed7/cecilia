@@ -570,8 +570,8 @@ export default function Home() {
                 </p>
                 <p>
                   Only your existing recovery code unlocks earlier messages. If
-                  you still have a signed-in device, use My account → Recovery
-                  code instead.
+                  you still have a signed-in device, use Profile → Recovery code
+                  instead.
                 </p>
                 {emailProof !== account?.id && (
                   <label>
