@@ -27,7 +27,8 @@
     "next": "16.5.3",
     "qrcode": "^1.5.4",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "web-push": "4.0.0"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.4",
@@ -37,6 +38,7 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/web-push": "3.6.4",
     "eslint": "^10.17.0",
     "eslint-config-next": "16.5.3",
     "nodemailer": "^10.6.10",

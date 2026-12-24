@@ -29,7 +29,7 @@ export type Style = {
   dim?: number;
   blur?: number;
 };
-const standard: Style = { theme: "Indigo", wall: "Dots" };
+const standard: Style = { theme: "Lagoon", wall: "Doodles" };
 function valid(value: unknown): value is Style {
   const v = value as Style;
   return (

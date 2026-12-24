@@ -46,6 +46,12 @@ export async function rpc<T = boolean>(
   args: object = {},
 ): Promise<T> {
   if (local) return devApi("rpc", { action, args });
+  if (action === "send" && "alert" in args) {
+    const offer = await cloud().rpc("cecilia_push", { action: "offer", args });
+    if (!offer.error) return offer.data as T;
+    // During rollout an older database can still deliver in-app calls.
+    if (offer.error.code !== "PGRST202") throw Error(offer.error.message);
+  }
   const { data, error } = await cloud().rpc("mayfly", { action, args });
   if (error) {
     if (error.code === "PGRST202")
@@ -55,6 +61,17 @@ export async function rpc<T = boolean>(
     throw Error(error.message);
   }
   return data as T;
+}
+export async function pushRpc(action: string, args: object = {}) {
+  if (local) throw Error("Background notifications need the hosted app.");
+  const { data, error } = await cloud().rpc("cecilia_push", { action, args });
+  if (error)
+    throw Error(
+      error.code === "PGRST202"
+        ? "Notifications are still being set up. Try again later."
+        : error.message,
+    );
+  return data as string | boolean | null;
 }
 export async function auth(
   email: string,
@@ -215,10 +232,38 @@ export async function loadAccount(
     (await get<string>(pending)) ||
     (await get<string>(deviceKey(account.id)));
   if (!recovery) return profile;
-  const secret = await unlock(profile, recovery);
+  const secret = await unlock(profile, recovery).catch((err) => {
+    if (code) throw err;
+    return null;
+  });
+  if (!secret) return profile;
   await set(deviceKey(account.id), recovery);
   await del(pending);
   return { ...account, ...profile, secret, recovery };
+}
+export async function freshIdentity(user: Account, otp?: string) {
+  if (local) throw Error("Email recovery requires the hosted app.");
+  const prior = await rpc<Profile>("profile");
+  if (!prior || prior.id !== user.id) throw Error("Sign in again.");
+  const verified =
+    otp === undefined ? user : await verifyCode(user.email, "login", otp, "");
+  if (verified.id !== prior.id) throw Error("Sign in with the original email.");
+  const next = await generateIdentity(user.id);
+  const pending = pendingKey(user.id, next.pub);
+  await set(pending, next.recovery);
+  await rpc("new_chat_key", {
+    pub: next.pub,
+    backup: next.backup,
+    previous: prior.pub,
+    confirm: "START FRESH",
+  });
+  await set(deviceKey(user.id), next.recovery);
+  await del(pending);
+  await cloud()
+    .auth.signOut({ scope: "others" })
+    .catch(() => {});
+  const profile = { ...prior, ...next };
+  return { ...user, ...profile, secret: await unlock(profile, next.recovery) };
 }
 export async function createProfile(
   account: Account,

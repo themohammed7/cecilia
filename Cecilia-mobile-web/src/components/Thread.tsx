@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
-  Ellipsis,
+  Ban,
   Reply,
   Copy,
   Pencil,
-  Palette,
   Check,
   CheckCheck,
   Download,
@@ -284,7 +283,6 @@ type Props = {
   info: () => void;
   appearance: boolean;
   defaults: import("./Appearance").Style;
-  customize: () => void;
   close: () => void;
 };
 export function Thread({
@@ -295,7 +293,6 @@ export function Thread({
   info,
   appearance,
   defaults,
-  customize,
   close,
 }: Props) {
   const view = useAppearance(room.me, peer.id, defaults);
@@ -309,12 +306,31 @@ export function Thread({
   const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [reply, toReply] = useState("");
   const [edit, toEdit] = useState("");
-  const editing = history.find((m) => m.id === edit);
+  const editing = history.find(
+    (m) =>
+      m.id === edit && !m.deleted && !m.sender_old_pub && !m.target_old_pub,
+  );
+  const legacy = item?.sender_old_pub || item?.target_old_pub;
+  useEffect(() => () => clearTimeout(hold.current), []);
   const messageById = new Map(history.map((m) => [m.id, m]));
   const brief = (m?: Message) =>
     m?.content.text || m?.content.file?.name || "Message unavailable";
   const [search, setSearch] = useState<string | null>(null);
   const [erase, setErase] = useState<string | null>(null);
+  const removing = history.find((m) => m.id === erase);
+  async function remove(scope: "erase" | "erase_me") {
+    if (!removing) return;
+    setErase(null);
+    try {
+      await room.action(scope, { id: removing.id });
+      if (reply === removing.id) toReply("");
+      const next = stars.filter((v) => v !== removing.id);
+      star(next);
+      localStorage.setItem(pref(key, "stars"), JSON.stringify(next));
+    } catch (e) {
+      room.notify(errorText(e));
+    }
+  }
   const list = useRef<HTMLDivElement>(null);
   const near = useRef(true);
   const tail = history.at(-1);
@@ -364,14 +380,6 @@ export function Thread({
         </button>
         <button
           className="icon"
-          title="Chat theme"
-          aria-label="Chat theme"
-          onClick={customize}
-        >
-          <Palette />
-        </button>
-        <button
-          className="icon"
           title="Search messages"
           onClick={() => {
             filterBy("");
@@ -395,6 +403,11 @@ export function Thread({
           <Video />
         </button>
       </header>
+      {room.keyChanged(peer) && (
+        <button className="notice" onClick={info}>
+          Security key changed. Verify the new safety number to send messages.
+        </button>
+      )}
       {peer.proposal && (
         <button className="notice" onClick={info}>
           {peer.proposer === room.me.id
@@ -483,31 +496,68 @@ export function Thread({
                   </time>
                 )}
                 <div
-                  className={"bubble " + (mine ? "mine" : "theirs")}
-                  onDoubleClick={(e) => {
-                    if (!(e.target as Element).closest("button,a,audio,video"))
-                      void room
-                        .react(peer, m, "❤️")
-                        .catch((e) => room.notify(errorText(e)));
+                  className={
+                    "bubble " +
+                    (mine ? "mine" : "theirs") +
+                    (m.deleted ? " deleted" : "") +
+                    (shown[i - 1]?.sender !== m.sender || firstOfDay
+                      ? " first"
+                      : "")
+                  }
+                  tabIndex={0}
+                  aria-haspopup="dialog"
+                  aria-label={mine ? "Your message" : "Received message"}
+                  onKeyDown={(e) => {
+                    if (
+                      e.target === e.currentTarget &&
+                      (e.key === "Enter" ||
+                        e.key === "ContextMenu" ||
+                        (e.shiftKey && e.key === "F10"))
+                    ) {
+                      e.preventDefault();
+                      pick(m.id);
+                    }
                   }}
-                  onTouchStart={(e) => {
-                    start.current = [
-                      e.touches[0].clientX,
-                      e.touches[0].clientY,
-                    ];
-                    if (!(e.target as Element).closest("button,a,audio,video"))
-                      hold.current = setTimeout(() => pick(m.id), 550);
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    clearTimeout(hold.current);
+                    pick(m.id);
                   }}
-                  onTouchCancel={() => clearTimeout(hold.current)}
-                  onTouchMove={() => clearTimeout(hold.current)}
-                  onTouchEnd={(e) => {
+                  onPointerDown={(e) => {
+                    if (!e.isPrimary || e.button !== 0) return;
+                    start.current = [e.clientX, e.clientY];
+                    clearTimeout(hold.current);
+                    hold.current = setTimeout(() => {
+                      hold.current = undefined;
+                      pick(m.id);
+                    }, 500);
+                  }}
+                  onPointerMove={(e) => {
+                    if (
+                      Math.hypot(
+                        e.clientX - start.current[0],
+                        e.clientY - start.current[1],
+                      ) > 10
+                    )
+                      clearTimeout(hold.current);
+                  }}
+                  onPointerCancel={() => clearTimeout(hold.current)}
+                  onPointerLeave={() => clearTimeout(hold.current)}
+                  onPointerUp={(e) => {
                     clearTimeout(hold.current);
                     if (
-                      e.changedTouches[0].clientX - start.current[0] > 65 &&
-                      Math.abs(e.changedTouches[0].clientY - start.current[1]) <
-                        40
+                      e.pointerType === "touch" &&
+                      !m.deleted &&
+                      e.clientX - start.current[0] > 65 &&
+                      Math.abs(e.clientY - start.current[1]) < 40
                     )
                       toReply(m.id);
+                  }}
+                  onClickCapture={(e) => {
+                    if (selected === m.id) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }
                   }}
                 >
                   {typeof m.content.reply === "string" && (
@@ -542,6 +592,7 @@ export function Thread({
                     ))}
                   {m.content.text && (
                     <p>
+                      {m.deleted && <Ban size={15} aria-hidden="true" />}
                       {/^https:\/\/[^\s]+$/i.test(m.content.text) ? (
                         <a
                           className="sharedLink"
@@ -557,34 +608,13 @@ export function Thread({
                     </p>
                   )}
                   <div className="meta">
-                    <button
-                      title="Reply"
-                      onClick={() => {
-                        toReply(m.id);
-                        document
-                          .querySelector<HTMLElement>(".composer .messageInput")
-                          ?.focus();
-                      }}
-                    >
-                      <Reply size={15} />
-                    </button>
-                    <button title="Message options" onClick={() => pick(m.id)}>
-                      <Ellipsis size={16} />
-                    </button>
-                    {mine && (
-                      <button
-                        title="Delete message for everyone"
-                        onClick={() => setErase(m.id)}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    )}
-                    {stars.includes(m.id) && (
+                    {!m.deleted && stars.includes(m.id) && (
                       <Star size={12} fill="currentColor" />
                     )}
                     {m.edited && <span>Edited</span>}
                     <time>{formatTime(m.created)}</time>
                     {mine &&
+                      !m.deleted &&
                       (m.seen ? (
                         <CheckCheck size={16} aria-label="Read" />
                       ) : m.delivered ? (
@@ -622,7 +652,21 @@ export function Thread({
           close={close}
         />
       )}
-      {item && (
+      {item?.deleted && (
+        <Dialog title="Message options" close={() => pick("")}>
+          <button
+            className="option danger"
+            onClick={() => {
+              pick("");
+              setErase(item.id);
+            }}
+          >
+            <Trash2 />
+            Delete for me
+          </button>
+        </Dialog>
+      )}
+      {item && !item.deleted && (
         <Dialog
           title="Message options"
           close={() => {
@@ -630,6 +674,42 @@ export function Thread({
             sendTo(false);
           }}
         >
+          {!legacy && (
+            <div className="reactList">
+              {reactions.map((icon) => (
+                <button
+                  key={icon}
+                  aria-label={"React " + icon}
+                  aria-pressed={item.mine === icon}
+                  onClick={async () => {
+                    pick("");
+                    try {
+                      await room.react(peer, item, icon);
+                    } catch (e) {
+                      room.notify(errorText(e));
+                    }
+                  }}
+                >
+                  {icon}
+                </button>
+              ))}
+            </div>
+          )}
+          <button
+            className="option"
+            onClick={() => {
+              pick("");
+              toReply(item.id);
+              requestAnimationFrame(() =>
+                document
+                  .querySelector<HTMLElement>(".composer .messageInput")
+                  ?.focus(),
+              );
+            }}
+          >
+            <Reply />
+            Reply
+          </button>
           <button
             className="option"
             onClick={() => {
@@ -697,25 +777,6 @@ export function Thread({
               <small>Read · {new Date(item.seen).toLocaleString()}</small>
             )}
           </details>
-          <div className="reactList">
-            {reactions.map((icon) => (
-              <button
-                key={icon}
-                aria-label={"React " + icon}
-                aria-pressed={item.mine === icon}
-                onClick={async () => {
-                  pick("");
-                  try {
-                    await room.react(peer, item, icon);
-                  } catch (e) {
-                    room.notify(errorText(e));
-                  }
-                }}
-              >
-                {icon}
-              </button>
-            ))}
-          </div>
           {item.mine && (
             <small>You reacted {item.mine} · Tap again to remove</small>
           )}
@@ -741,7 +802,7 @@ export function Thread({
               Copy message
             </button>
           )}
-          {item.sender === room.me.id && !item.attachment && (
+          {item.sender === room.me.id && !legacy && !item.attachment && (
             <button
               className="option"
               title="Edit message"
@@ -754,6 +815,17 @@ export function Thread({
               Edit message
             </button>
           )}
+          <button
+            className="option danger"
+            onClick={() => {
+              pick("");
+              sendTo(false);
+              setErase(item.id);
+            }}
+          >
+            <Trash2 />
+            Delete
+          </button>
         </Dialog>
       )}
       {editing && (
@@ -789,24 +861,24 @@ export function Thread({
           </form>
         </Dialog>
       )}
-      {erase && (
+      {removing && (
         <Dialog title="Delete message?" close={() => setErase(null)}>
-          <p>
-            This will remove the message and any attachment for both people.
-          </p>
-          <button
-            className="primary destructive"
-            onClick={async () => {
-              try {
-                await room.action("erase", { id: erase });
-                setErase(null);
-              } catch (e) {
-                setErase(null);
-                room.notify(errorText(e));
-              }
-            }}
-          >
-            Delete for everyone
+          <p>Delete for me hides this message on all your devices.</p>
+          <button className="option" onClick={() => void remove("erase_me")}>
+            <Trash2 />
+            Delete for me
+          </button>
+          {removing.sender === room.me.id && !removing.deleted && (
+            <button
+              className="option danger"
+              onClick={() => void remove("erase")}
+            >
+              <Trash2 />
+              Delete for everyone
+            </button>
+          )}
+          <button className="textButton" onClick={() => setErase(null)}>
+            Cancel
           </button>
         </Dialog>
       )}

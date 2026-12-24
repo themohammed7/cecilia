@@ -1,4 +1,4 @@
-import { showAlert } from "./notifications";
+import { pushEnabled, showAlert } from "./notifications";
 import { validAttachment } from "./attachments";
 import { listen, local, paired, remoteTest, rpc } from "./api";
 import { channel, openFile, openNote, seal } from "./crypto";
@@ -70,6 +70,7 @@ export class Room {
   private keys = new Map<string, Promise<Cipher>>();
   private clear = new Map<string, Message>();
   private handled = new Set<string>();
+  private ringingOffer?: string;
   private offset = 0;
   private fetching = false;
   private again = false;
@@ -81,7 +82,14 @@ export class Room {
   private toastTimer?: ReturnType<typeof setTimeout>;
   readonly calls = new Calls(
     (p, s) => this.post(p, s, "signal"),
-    (call) => this.patch({ call }),
+    (call) => {
+      if (this.ringingOffer && call?.phase !== "Incoming call") {
+        const id = this.ringingOffer;
+        this.ringingOffer = undefined;
+        void rpc("ack", { id }).catch(() => {});
+      }
+      this.patch({ call });
+    },
     (msg) => this.notify(msg),
     async (peer) => (await this.cipher(peer)).key,
     () => this.me.id,
@@ -178,6 +186,29 @@ export class Room {
     if (!this.keys.has(peer.id)) this.keys.set(peer.id, channel(this.me, peer));
     return this.keys.get(peer.id)!;
   }
+  keyChanged(peer: Person) {
+    const pin = localStorage.getItem(
+      "mayfly-pin:" + this.me.id + ":" + peer.id,
+    );
+    return !!pin && pin !== peer.pub;
+  }
+  reviewKey(peer: Person) {
+    return this.keyChanged(peer) ? channel(this.me, peer) : this.cipher(peer);
+  }
+  acceptKey(peer: Person) {
+    localStorage.setItem("mayfly-pin:" + this.me.id + ":" + peer.id, peer.pub);
+    this.keys.delete(peer.id);
+    this.clear.clear();
+    this.refresh();
+  }
+  private messageKey(peer: Contact, n: Note) {
+    const old = n.sender === peer.id ? n.sender_old_pub : n.target_old_pub;
+    const key = peer.id + ":" + old;
+    if (!old) return this.cipher(peer);
+    if (!this.keys.has(key))
+      this.keys.set(key, channel(this.me, { ...peer, pub: old }));
+    return this.keys.get(key)!;
+  }
   async post(
     peer: Contact,
     data: Content | Signal,
@@ -199,6 +230,9 @@ export class Room {
       id: header.id,
       kind,
       ...envelope,
+      ...(kind === "signal" && "type" in data && data.type === "offer"
+        ? { alert: data.video ? "video" : "voice" }
+        : {}),
       once: "once" in data && !!data.once,
     };
     if (kind === "chat" && (!navigator.onLine || this.state.offline)) {
@@ -246,7 +280,7 @@ export class Room {
   async media(peer: Contact, n: Message) {
     const file = n.content.file;
     if (!file || !validAttachment(file)) throw Error("Unsupported media.");
-    const { key } = await this.cipher(peer);
+    const { key } = await this.messageKey(peer, n);
     const data = await openFile(
       key,
       n,
@@ -256,6 +290,20 @@ export class Room {
     return new Blob([data], { type: file.type });
   }
   private async unpack(p: Contact, n: Note): Promise<Message> {
+    if (n.deleted) {
+      this.clear.delete(n.id);
+      return {
+        ...n,
+        content: {
+          text:
+            n.sender === this.me.id
+              ? "You deleted this message"
+              : "This message was deleted",
+        },
+      };
+    }
+    if (n.sender === this.me.id ? n.sender_old_pub : n.target_old_pub)
+      return { ...n, content: { text: "Encrypted before your key reset" } };
     const cached = this.clear.get(n.id);
     if (
       cached &&
@@ -272,7 +320,7 @@ export class Room {
         theirs: cached.theirs,
       };
     try {
-      const { key } = await this.cipher(p);
+      const { key } = await this.messageKey(p, n);
       const content = await openNote<Content>(key, n);
       if (
         typeof content.text !== "string" ||
@@ -337,6 +385,11 @@ export class Room {
       limit,
       active: !this.locked && document.visibilityState === "visible",
     });
+    if (inbox.selfKey && inbox.selfKey !== this.me.pub) {
+      this.queue = [];
+      this.signedOut();
+      return;
+    }
     this.lastContact = Date.now();
     if (!this.active || id !== this.state.id) return;
     if (this.queue.length) {
@@ -397,6 +450,7 @@ export class Room {
     if (
       !this.state.loading &&
       document.hidden &&
+      !pushEnabled(this.me.id) &&
       "Notification" in window &&
       Notification.permission === "granted"
     ) {
@@ -446,6 +500,11 @@ export class Room {
       await rpc("seen", { peer: id, through: history.at(-1)!.created });
     }
     const pending = new Set(inbox.signals.map((n) => n.id));
+    if (this.ringingOffer && !pending.has(this.ringingOffer)) {
+      this.ringingOffer = undefined;
+      if (this.calls.current?.phase === "Incoming call")
+        this.calls.end("", false);
+    }
     for (const key of this.handled)
       if (!pending.has(key)) this.handled.delete(key);
     for (const n of inbox.signals) {
@@ -457,13 +516,23 @@ export class Room {
         try {
           const { key } = await this.cipher(peer);
           const s = await openNote<Signal>(key, n);
-          if (this.active)
+          if (this.active) {
             await this.calls.signal(peer, s, now - Date.parse(n.created));
+            // Keep the encrypted offer available while ringing. A sleeping
+            // tab must not consume it before a phone opens the push alert.
+            if (
+              !local &&
+              s.type === "offer" &&
+              this.calls.current?.id === s.call &&
+              this.calls.current.phase === "Incoming call"
+            )
+              this.ringingOffer = n.id;
+          }
         } catch {
           this.notify("Could not verify call request.");
         }
       }
-      await rpc("ack", { id: n.id });
+      if (n.id !== this.ringingOffer) await rpc("ack", { id: n.id });
     }
   }
 }

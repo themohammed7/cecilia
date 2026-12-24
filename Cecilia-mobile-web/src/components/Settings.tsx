@@ -419,7 +419,7 @@ export function PrivacySettings({
         <strong>On this browser</strong>
         {Object.entries({
           privacyScreen: "Hide Cecilia when switching apps",
-          preview: "Show message text in notifications",
+          ...(local ? { preview: "Show message text in notifications" } : {}),
           quiet: "Silent incoming calls",
           lite: "Data saver and lightweight effects",
           reduce: "Reduce animations",
@@ -574,7 +574,7 @@ export function PrivacySettings({
         </details>
       )}
       {msg && <p role="status">{msg}</p>}
-      {"Notification" in window && (
+      {local && "Notification" in window && (
         <button
           className="option"
           onClick={async () =>

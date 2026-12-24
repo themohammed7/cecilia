@@ -15,6 +15,7 @@ import {
   QrCode,
   Archive,
   BellOff,
+  Bell,
   Mail,
   Lock,
   Camera,
@@ -35,6 +36,7 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  RefreshCw,
   Trash2,
   UserRoundPlus,
   X,
@@ -53,6 +55,8 @@ import { Logo } from "./Logo";
 import { Avatar, Dialog, formatTime } from "./Shared";
 import { CallView } from "./CallView";
 import { Management, Blocked } from "./Management";
+import { Notifications } from "./Notifications";
+import { syncPush } from "@/lib/chat/notifications";
 import { photoTypes, preparePhoto } from "@/lib/chat/photos";
 import { Appearance, useAppearance } from "./Appearance";
 import {
@@ -88,6 +92,7 @@ type Panel =
   | "appearance"
   | "invite"
   | "account"
+  | "notifications"
   | "delete"
   | "recovery"
   | "details"
@@ -189,6 +194,45 @@ export function Messenger({
     room.refresh();
   }, [locked, room]);
   useEffect(() => room.connect(), [room]);
+  useEffect(() => {
+    if (local) return;
+    const sync = () => {
+      void syncPush(me.id).catch(() => {});
+    };
+    sync();
+    window.addEventListener("online", sync);
+    return () => window.removeEventListener("online", sync);
+  }, [me.id]);
+  useEffect(() => {
+    if (local || locked || loading) return;
+    const open = (data: { owner?: string; peer?: string }) => {
+      if (data.owner !== me.id || !data.peer) return;
+      room.refresh();
+      if (!friends.some((p) => p.id === data.peer && p.status === "chat"))
+        return;
+      if (locks.includes(data.peer)) return;
+      tabTo("Chats");
+      setPanel(null);
+      room.select(data.peer);
+    };
+    const hash = new URLSearchParams(location.hash.slice(1));
+    if (hash.has("alert")) {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        location.pathname + location.search,
+      );
+      queueMicrotask(() =>
+        open({ owner: hash.get("alert") ?? "", peer: hash.get("peer") ?? "" }),
+      );
+    }
+    const receive = (event: MessageEvent) => {
+      if (event.data?.type === "cecilia-open") open(event.data);
+    };
+    navigator.serviceWorker?.addEventListener("message", receive);
+    return () =>
+      navigator.serviceWorker?.removeEventListener("message", receive);
+  }, [locked, loading, friends, me.id, room, locks]);
   // An assignment made in Supabase doesn't invalidate the current session.
   // Recheck only the signed-in profile and preserve local keys and preferences.
   useEffect(() => {
@@ -303,7 +347,7 @@ export function Messenger({
     if (!peer || panel !== "details") return;
     let active = true;
     room
-      .cipher(peer)
+      .reviewKey(peer)
       .then((c) => {
         if (active) setSafety(c.safety);
       })
@@ -417,16 +461,12 @@ export function Messenger({
                     : "Local test"}
               </span>
             )}
-            {toggle}
+            {paired && toggle}
           </header>
           {announcement && <div className="notice">{announcement}</div>}
           <div className="sideHead">
             <header>
               <h2 className="grow">{tab}</h2>
-              <button className="themeEntry" onClick={() => show("themes")}>
-                <Palette size={17} />
-                Themes
-              </button>
               {!paired && (
                 <button
                   title="New chat"
@@ -686,7 +726,6 @@ export function Messenger({
               info={() => show("details")}
               appearance={panel === "appearance"}
               defaults={defaults.look}
-              customize={() => show("appearance")}
               close={close}
             />
           ) : (
@@ -839,6 +878,9 @@ export function Messenger({
           me={me}
           save={(m) => {
             setMe(m);
+            void syncPush(me.id).catch(() =>
+              room.notify("Reconnect to sync notification settings."),
+            );
             setLocks(readList(me.id, "locked"));
             room.refresh();
           }}
@@ -853,6 +895,9 @@ export function Messenger({
           close={close}
         />
       )}
+      {panel === "notifications" && (
+        <Notifications owner={me.id} close={close} />
+      )}
       {panel === "account" && (
         <Dialog title="My account" close={close}>
           {name}
@@ -864,6 +909,11 @@ export function Messenger({
               Manage users
             </button>
           )}
+          {!local && (
+            <button className="option" onClick={() => show("notifications")}>
+              <Bell /> Notifications
+            </button>
+          )}
           <button className="option" onClick={() => show("edit")}>
             <UserRoundPen />
             Edit profile
@@ -872,6 +922,10 @@ export function Messenger({
             <Palette />
             Themes and wallpapers
           </button>
+          <div className="row">
+            <span className="grow">Light or dark mode</span>
+            {toggle}
+          </div>
           <button className="option" onClick={() => show("privacy")}>
             <Fingerprint />
             Privacy and devices
@@ -908,6 +962,31 @@ export function Messenger({
             Recovery code
             <ChevronRight />
           </button>
+          {!local && (
+            <button
+              className="option"
+              disabled={!!call || !!pending || busy}
+              onClick={() =>
+                run(async () => {
+                  if (!navigator.onLine)
+                    throw Error("Reconnect before updating.");
+                  if (
+                    !window.confirm(
+                      "Reload Cecilia to get the latest version? Unsent drafts in this window will be lost.",
+                    )
+                  )
+                    return;
+                  const registration =
+                    await navigator.serviceWorker?.getRegistration();
+                  await registration?.update();
+                  window.location.reload();
+                })
+              }
+            >
+              <RefreshCw />
+              Refresh app
+            </button>
+          )}
           <button className="option" onClick={() => run(exit)}>
             <LogOut />
             Log out
@@ -1264,6 +1343,9 @@ export function Messenger({
                     "muted",
                     !localStorage.getItem("muted:" + me.id + ":" + peer.id),
                   );
+                  void syncPush(me.id).catch(() =>
+                    room.notify("Reconnect to sync notification settings."),
+                  );
                   close();
                 }}
               >
@@ -1307,6 +1389,18 @@ export function Messenger({
               <code>{safety}</code>
               <CopyButton value={safety} />
             </div>
+          )}
+          {room.keyChanged(peer) && safety && (
+            <button
+              className="option"
+              onClick={() => {
+                room.acceptKey(peer);
+                close();
+                room.notify("New security key trusted on this device.");
+              }}
+            >
+              <ShieldCheck />I verified the new safety number
+            </button>
           )}
           {alert}
           {!paired && (

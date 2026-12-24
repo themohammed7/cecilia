@@ -1,4 +1,4 @@
-import { showAlert } from "./notifications";
+import { closeCallAlert, pushEnabled, showAlert } from "./notifications";
 import { Lens } from "./lens";
 import { iceServers, remoteTest } from "./api";
 import { testRelay } from "./test-relay";
@@ -84,6 +84,7 @@ export class Calls {
   end(reason = "", inform = true) {
     const call = this.current;
     if (!call) return;
+    if (call.offer) void closeCallAlert();
     if (call.offer && !call.connectedAt && !call.quiet && reason)
       void showAlert(
         "Missed " + (call.video ? "video" : "voice") + " call",
@@ -213,7 +214,7 @@ export class Calls {
         video: s.video,
         offer: s.sdp,
       };
-      if (document.hidden && !this.current.quiet)
+      if (document.hidden && !this.current.quiet && !pushEnabled(this.ownId()))
         void showAlert(
           s.video ? "Incoming video call" : "Incoming voice call",
           s.call,
@@ -253,7 +254,10 @@ export class Calls {
   async connect() {
     const c = this.current;
     if (!c || this.pc || c.relay) return;
-    if (c.offer) c.phase = "Connecting…";
+    if (c.offer) {
+      void closeCallAlert();
+      c.phase = "Connecting…";
+    }
     this.publish();
     this.timeout(50000);
     try {

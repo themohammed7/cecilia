@@ -7,13 +7,12 @@ import {
   EyeOff,
   KeyRound,
   Mail,
-  ShieldCheck,
   Sun,
   Moon,
   AtSign,
   UserRound,
 } from "lucide-react";
-import { ChatPreview } from "@/components/ChatPreview";
+import { disablePush } from "@/lib/chat/notifications";
 import { Logo } from "@/components/Logo";
 import { Messenger } from "@/components/Messenger";
 import {
@@ -24,6 +23,7 @@ import {
   verifyCode,
   type Purpose,
   createProfile,
+  freshIdentity,
   deleteAccount,
   loadAccount,
   logout,
@@ -43,6 +43,7 @@ type Step =
   | "verify"
   | "profile"
   | "recover"
+  | "fresh"
   | "setup"
   | "delete";
 const resendSeconds = accounts ? 45 : 60;
@@ -63,8 +64,9 @@ export default function Home() {
   const [sent, setSent] = useState(0);
   const [reference, setReference] = useState("");
   const [wait, setWait] = useState(0);
+  const [emailProof, setEmailProof] = useState("");
   useEffect(() => {
-    if (step !== "verify" || !sent) return;
+    if (!["verify", "recover", "fresh"].includes(step) || !sent) return;
     const timer = setInterval(() => {
       const left = Math.max(
         0,
@@ -77,6 +79,7 @@ export default function Home() {
   }, [sent, step]);
   const codeOptions = accounts || !local;
   function reset() {
+    setEmailProof("");
     setMe(null);
     setCreated(false);
     setAccount(null);
@@ -158,6 +161,7 @@ export default function Home() {
   }
   async function exit() {
     try {
+      await disablePush(true).catch(() => {});
       await logout();
     } catch {
       setError("Could not reach the server.");
@@ -197,6 +201,7 @@ export default function Home() {
           field("otp").trim(),
           field("password"),
         );
+        setEmailProof(purpose === "login" ? user.id : "");
         await enter(user);
       } else if (step === "signup" || step === "login") {
         const result = await auth(
@@ -206,6 +211,15 @@ export default function Home() {
         );
         if (result) await enter(result);
         else showVerification("signup", { method: "email" });
+      } else if (account && step === "fresh") {
+        if (!fields.has("confirm"))
+          throw Error("Confirm that you want to start fresh.");
+        const person = await freshIdentity(
+          account,
+          emailProof === account.id ? undefined : field("otp").trim(),
+        );
+        setCreated(true);
+        setMe(person);
       } else if (account && step === "delete") {
         await deleteAccount(account, field("password"));
         reset();
@@ -287,6 +301,7 @@ export default function Home() {
     login: "Log in",
     profile: "Choose your name",
     recover: "Unlock your chats",
+    fresh: "Verify code and start fresh",
     setup: "Retry setup",
     delete: "Permanently delete my account",
   };
@@ -308,9 +323,14 @@ export default function Home() {
           </div>
         </header>
         <h1>
-          Stay close
-          <br />
-          from anywhere<span>.</span>
+          {signup
+            ? "Create account"
+            : step === "login"
+              ? "Welcome back"
+              : step === "recover" || step === "fresh"
+                ? "Chat recovery"
+                : "Cecilia"}
+          <span>.</span>
         </h1>
         <p className="sub">Private chats, voice notes and video calls.</p>
         {step === "start" ? (
@@ -477,7 +497,7 @@ export default function Home() {
             )}
             {step === "recover" && (
               <>
-                <h2>New browser</h2>
+                <h2>You’re signed in</h2>
                 <p>
                   On your original device, open your Cecilia profile and copy
                   the recovery code.
@@ -494,12 +514,94 @@ export default function Home() {
                     />
                   </span>
                 </label>
+                {!local && account && emailProof === account.id && (
+                  <button
+                    type="button"
+                    className="option"
+                    onClick={() => change("fresh")}
+                  >
+                    <Mail />
+                    Forgot recovery code? Use verified email
+                  </button>
+                )}
+                {!local && account && emailProof !== account.id && (
+                  <button
+                    type="button"
+                    className="option"
+                    disabled={busy || wait > 0}
+                    onClick={async () => {
+                      if (!account) return;
+                      setBusy(true);
+                      try {
+                        await requestCode(account.email, "login");
+                        setSent(Date.now());
+                        setWait(resendSeconds);
+                        change("fresh");
+                      } catch (e) {
+                        setError(errorText(e));
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    <Mail />
+                    Forgot recovery code? Email me a code
+                    {wait > 0 ? " (" + wait + "s)" : ""}
+                  </button>
+                )}
                 <button
                   className="textButton"
                   type="button"
                   onClick={() => change("delete")}
                 >
-                  Lost your code? Delete this account
+                  Delete account
+                </button>
+              </>
+            )}
+            {step === "fresh" && (
+              <>
+                <h2>Start fresh with email verification</h2>
+                <p>
+                  {emailProof === account?.id
+                    ? "You verified your email."
+                    : "Enter the new code sent to " + account?.email + "."}{" "}
+                  Your profile and contacts stay. Your other devices will need
+                  to sign in again.
+                </p>
+                <p>
+                  Only your existing recovery code unlocks earlier messages. If
+                  you still have a signed-in device, use My account → Recovery
+                  code instead.
+                </p>
+                {emailProof !== account?.id && (
+                  <label>
+                    Email verification code
+                    <span className="field">
+                      <KeyRound />
+                      <input
+                        name="otp"
+                        required
+                        autoComplete="one-time-code"
+                        inputMode="numeric"
+                        pattern={otpPattern}
+                      />
+                    </span>
+                  </label>
+                )}
+                <label className="check">
+                  <input type="checkbox" required name="confirm" />I understand
+                  that a new chat key cannot read my earlier messages. I’ll save
+                  my new recovery code.
+                </label>
+                <button
+                  type="button"
+                  className="textButton"
+                  onClick={() => {
+                    setEmailProof("");
+                    change("recover");
+                  }}
+                >
+                  Back to recovery
                 </button>
               </>
             )}
@@ -621,13 +723,6 @@ export default function Home() {
             )}
           </form>
         )}
-      </div>
-      <div className="sample">
-        <ChatPreview />
-        <p className="row">
-          <ShieldCheck size={16} />
-          End-to-end encrypted chats
-        </p>
       </div>
     </main>
   );

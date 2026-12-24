@@ -42,6 +42,9 @@ export type Contact = Person & {
 export type Identity = Profile &
   Account & { secret: CryptoKey; recovery: string };
 export type Note = {
+  deleted?: boolean;
+  sender_old_pub?: string | null;
+  target_old_pub?: string | null;
   id: string;
   sender: string;
   target: string;
@@ -65,6 +68,7 @@ export type Content = {
   file?: { name: string; type: string; size: number; sticker?: boolean };
 };
 export type Inbox = {
+  selfKey?: string;
   announcement: string;
   stories: boolean;
   now: string;
