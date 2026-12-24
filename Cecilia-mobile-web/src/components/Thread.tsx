@@ -1,6 +1,8 @@
+import { formatStamp } from "./Shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Pin,
   ArrowDown,
   Ban,
   Reply,
@@ -146,8 +148,11 @@ function Attachment({
   const info = m.content.file!;
   const doc = info.type === documentType;
   const auto =
+    !localStorage.getItem("manual:" + room.me.id) &&
     info.size <
-    (localStorage.getItem("lite:" + room.me.id) ? 64 * 1024 : 2 * 1024 * 1024);
+      (localStorage.getItem("lite:" + room.me.id)
+        ? 64 * 1024
+        : 2 * 1024 * 1024);
   const audio = useRef<HTMLAudioElement>(null);
   const [rate, speed] = useState(1);
   useEffect(() => {
@@ -368,6 +373,16 @@ export function Thread({
   const [forward, sendTo] = useState(false);
   const [filter, filterBy] = useState("");
   const key = room.me.id + ":" + peer.id;
+  const pinKey = "pinnedNote:" + key;
+  const [pinned, pin] = useState(() => localStorage.getItem(pinKey));
+  const pinnedMessage = history.find(
+    (m) => m.id === pinned && !m.deleted && !m.once_only,
+  );
+  const [date, onDate] = useState("");
+  const [unread] = useState(() => peer.unread);
+  const unreadStart = history
+    .filter((m) => !m.deleted && m.target === room.me.id)
+    .at(-unread)?.id;
   const [stars, star] = useState(() => readList(key, "stars"));
   const start = useRef([0, 0]);
   const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -390,6 +405,10 @@ export function Thread({
     setErase(null);
     try {
       await room.action(scope, { id: removing.id });
+      if (removing.staged)
+        await import("@/lib/chat/vault")
+          .then((v) => v.forgetEnvelope(room.me.id, peer.id, removing.id))
+          .catch(() => {});
       if (reply === removing.id) toReply("");
       const next = stars.filter((v) => v !== removing.id);
       star(next);
@@ -414,13 +433,35 @@ export function Thread({
   function jump(id: string) {
     filterBy("");
     setSearch(null);
+    onDate("");
     viewPhoto("");
     if (library) close();
-    requestAnimationFrame(() => {
+    let tries = 0;
+    window.setTimeout(function focusRow() {
       const row = document.getElementById("note-" + id);
-      if (!row || !list.current?.contains(row)) return;
+      if (!list.current) return;
+      if (
+        !row ||
+        !list.current.contains(row) ||
+        document.querySelector("dialog:modal")
+      ) {
+        if (++tries < 18) requestAnimationFrame(focusRow);
+        return;
+      }
       row.scrollIntoView({ block: "center" });
-      row.querySelector<HTMLElement>(".bubble")?.focus({ preventScroll: true });
+      const target = row.querySelector<HTMLElement>(".bubble");
+      target?.focus({ preventScroll: true });
+      // Chromium may finish native modal focus restoration after React has
+      // removed the dialog. Never override a user's next control.
+      window.setTimeout(() => {
+        if (
+          target?.isConnected &&
+          document.activeElement === document.body &&
+          !document.querySelector("dialog:modal") &&
+          document.hasFocus()
+        )
+          target.focus({ preventScroll: true });
+      }, 330);
       if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches)
         row.animate(
           [
@@ -429,7 +470,7 @@ export function Thread({
           ],
           { duration: 1200 },
         );
-    });
+    }, 80);
   }
   useEffect(() => {
     const el = list.current;
@@ -448,6 +489,9 @@ export function Thread({
   }, []);
   const shown = history.filter(
     (m) =>
+      (!date ||
+        new Date(m.created).toDateString() ===
+          new Date(date + "T12:00:00").toDateString()) &&
       (filter === "stars"
         ? stars.includes(m.id)
         : filter === "media"
@@ -476,6 +520,7 @@ export function Thread({
           title="Search messages"
           onClick={() => {
             filterBy("");
+            onDate("");
             setSearch(search === null ? "" : null);
           }}
         >
@@ -496,6 +541,27 @@ export function Thread({
           <Video />
         </button>
       </header>
+      {pinnedMessage && search === null && (
+        <div className="row notePin">
+          <button
+            className="row grow truncate"
+            onClick={() => jump(pinnedMessage.id)}
+          >
+            <Pin size={14} />
+            <span className="truncate">{brief(pinnedMessage)}</span>
+          </button>
+          <button
+            title="Unpin message"
+            className="icon"
+            onClick={() => {
+              localStorage.removeItem(pinKey);
+              pin(null);
+            }}
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
       {room.keyChanged(peer) && (
         <button className="notice" onClick={info}>
           Security key changed. Verify the new safety number to send messages.
@@ -539,12 +605,30 @@ export function Thread({
             data-close-on-back="search"
             onClick={() => {
               filterBy("");
+              onDate("");
               setSearch(null);
             }}
           >
             <X />
           </button>
         </div>
+      )}
+      {search !== null && (
+        <label className="row byDate">
+          <span>Filter by date</span>
+          <input
+            type="date"
+            aria-label="Filter by date"
+            value={date}
+            onChange={(e) => onDate(e.target.value)}
+          />
+          {!!date && (
+            <button className="link" onClick={() => onDate("")}>
+              Clear
+            </button>
+          )}
+          <small>{shown.length} loaded</small>
+        </label>
       )}
       <div
         className={"messages wall" + view.look.wall}
@@ -569,7 +653,7 @@ export function Thread({
           )}
           {!shown.length && !room.state.loading && (
             <p className="nothing">
-              {search
+              {search || date
                 ? "No matching messages"
                 : "Say hello to " + peer.name + "."}
             </p>
@@ -590,6 +674,9 @@ export function Thread({
                       ? "Today"
                       : new Date(m.created).toLocaleDateString()}
                   </time>
+                )}
+                {unread > 0 && m.id === unreadStart && search === null && (
+                  <div className="unreadHere">Unread messages</div>
                 )}
                 <div
                   className={
@@ -843,6 +930,23 @@ export function Thread({
             {stars.includes(item.id) ? "Unstar" : "Star"} message
           </button>
           {!item.once_only && (
+            <button
+              className="option"
+              onClick={() => {
+                const next = pinned === item.id ? null : item.id;
+                pin(next);
+                if (next) localStorage.setItem(pinKey, next);
+                else localStorage.removeItem(pinKey);
+                pick("");
+              }}
+            >
+              <Pin />
+              {pinned === item.id
+                ? "Unpin message"
+                : "Pin message on this device"}
+            </button>
+          )}
+          {!item.once_only && (
             <button className="option" onClick={() => sendTo(!forward)}>
               <Forward />
               Forward
@@ -882,15 +986,11 @@ export function Thread({
               <Info size={16} />
               Message information
             </summary>
-            <small>Sent · {new Date(item.created).toLocaleString()}</small>
+            <small>Sent · {formatStamp(item.created)}</small>
             {item.delivered && (
-              <small>
-                Delivered · {new Date(item.delivered).toLocaleString()}
-              </small>
+              <small>Delivered · {formatStamp(item.delivered)}</small>
             )}
-            {item.seen && (
-              <small>Read · {new Date(item.seen).toLocaleString()}</small>
-            )}
+            {item.seen && <small>Read · {formatStamp(item.seen)}</small>}
           </details>
           {item.mine && (
             <small>You reacted {item.mine} · Tap again to remove</small>
@@ -917,19 +1017,22 @@ export function Thread({
               Copy message
             </button>
           )}
-          {item.sender === room.me.id && !legacy && !item.attachment && (
-            <button
-              className="option"
-              title="Edit message"
-              onClick={() => {
-                pick("");
-                toEdit(item.id);
-              }}
-            >
-              <Pencil />
-              Edit message
-            </button>
-          )}
+          {item.sender === room.me.id &&
+            !legacy &&
+            !item.once_only &&
+            !item.device_only && (
+              <button
+                className="option"
+                title="Edit message"
+                onClick={() => {
+                  pick("");
+                  toEdit(item.id);
+                }}
+              >
+                <Pencil />
+                {item.attachment ? "Edit caption" : "Edit message"}
+              </button>
+            )}
           <button
             className="option danger"
             onClick={() => {

@@ -83,8 +83,9 @@ export function Notifications({
         <div>
           <strong>{enabled ? "On for this device" : "Message alerts"}</strong>
           <p>
-            Get a private alert even when Cecilia is closed. Message text and
-            names stay hidden.
+            Get a private alert even when Cecilia is closed. Previews are off by
+            default. Turn them on in Privacy and devices for an unlocked
+            session.
           </p>
         </div>
         <PhoneIncoming size={23} aria-hidden="true" />

@@ -12,7 +12,7 @@ import {
 import { Lens, filters, masks, backgrounds, natural } from "@/lib/chat/lens";
 import { Dialog } from "./Shared";
 import { errorText } from "@/lib/chat/types";
-export function Effects({ lens }: { lens: Lens }) {
+export function Effects({ lens, onFlip }: { lens: Lens; onFlip?: () => void }) {
   const options = useSyncExternalStore(lens.listen, lens.read, lens.read);
   const [tab, select] = useState("");
   const [msg, note] = useState("");
@@ -32,7 +32,7 @@ export function Effects({ lens }: { lens: Lens }) {
           title="Switch camera"
           className="icon"
           onClick={() =>
-            lens.flip().catch(() => note("No other camera available."))
+            onFlip ? onFlip() : lens.flip().catch((e) => note(errorText(e)))
           }
         >
           <FlipHorizontal />
@@ -150,6 +150,56 @@ export function Capture({
   const [lens, show] = useState<Lens>();
   const [msg, note] = useState("");
   const [recording, set] = useState(false);
+  const [delay, setDelay] = useState(0),
+    [remaining, count] = useState(0),
+    [grid, toggleGrid] = useState(false),
+    [flash, light] = useState(false),
+    [mirror, reflect] = useState(true);
+  const [facing, front] = useState(true),
+    [switching, wait] = useState(false);
+  const pinch = useRef(0),
+    zoom = useRef(1);
+  const flip = async () => {
+    if (!lens || switching || remaining) return;
+    wait(true);
+    note("");
+    light(false);
+    try {
+      await lens.flip(true);
+      front(lens.front);
+      zoom.current = 1;
+    } catch (e) {
+      note(errorText(e));
+    } finally {
+      wait(false);
+    }
+  };
+  function snap() {
+    if (!lens || !live.current) return;
+    lens.canvas.toBlob(
+      (blob) => {
+        if (blob && live.current)
+          done(new File([blob], "Cecilia.jpg", { type: "image/jpeg" }));
+      },
+      "image/jpeg",
+      0.94,
+    );
+  }
+  async function capture() {
+    if (remaining) return;
+    for (let i = delay; i > 0 && live.current; i--) {
+      count(i);
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!live.current) return;
+    count(0);
+    if (facing && flash) {
+      count(-1);
+      await new Promise((r) => setTimeout(r, 250));
+      if (live.current) count(0);
+    }
+    snap();
+  }
   const preview = useRef<HTMLVideoElement>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const live = useRef(true);
@@ -160,7 +210,10 @@ export function Capture({
     void navigator.mediaDevices
       .getUserMedia({
         video: {
-          facingMode: "user",
+          facingMode:
+            localStorage.getItem("cameraFacing:" + owner) === "environment"
+              ? "environment"
+              : "user",
           width: { ideal: 960 },
           height: { ideal: 720 },
         },
@@ -171,15 +224,17 @@ export function Capture({
           return;
         }
         source = new Lens(stream, owner);
+        front(source.front);
         const output = await source.start();
         if (active && preview.current) {
           preview.current.srcObject = output;
           show(source);
         }
       })
-      .catch(() =>
-        note("Allow camera access in Chrome or attach a saved photo."),
-      );
+      .catch(() => {
+        source?.close();
+        note("Check camera permissions or attach a saved photo.");
+      });
     return () => {
       active = false;
       live.current = false;
@@ -229,29 +284,86 @@ export function Capture({
   }
   return (
     <Dialog title="Camera" close={() => done()}>
-      <video
-        ref={preview}
-        autoPlay
-        muted
-        playsInline
-        className="cameraPreview"
-      />
-      {lens && <Effects lens={lens} />}
+      <div
+        className={
+          "captureViewport" +
+          (grid ? " gridOn" : "") +
+          (remaining === -1 ? " flashOn" : "")
+        }
+        onDoubleClick={flip}
+        onTouchStart={(e) => {
+          const [a, b] = Array.from(e.touches);
+          if (a && b)
+            pinch.current = Math.hypot(
+              a.clientX - b.clientX,
+              a.clientY - b.clientY,
+            );
+        }}
+        onTouchMove={(e) => {
+          const [a, b] = Array.from(e.touches);
+          if (lens && a && b && pinch.current) {
+            const n = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+            zoom.current = Math.max(
+              1,
+              Math.min(8, (zoom.current * n) / pinch.current),
+            );
+            pinch.current = n;
+            void lens.hardware("zoom", zoom.current).catch(() => {});
+          }
+        }}
+      >
+        <video
+          style={{ transform: mirror && facing ? "scaleX(-1)" : "none" }}
+          ref={preview}
+          autoPlay
+          muted
+          playsInline
+          className="cameraPreview"
+        />
+        {remaining > 0 && <b>{remaining}</b>}
+        {switching && <b>Switching…</b>}
+      </div>
+      {lens && (
+        <>
+          <div className="row cameraTools">
+            <button aria-pressed={grid} onClick={() => toggleGrid(!grid)}>
+              Grid
+            </button>
+            <button
+              disabled={!!remaining || recording}
+              onClick={() => setDelay(delay === 0 ? 3 : delay === 3 ? 10 : 0)}
+            >
+              Timer {delay ? delay + "s" : "off"}
+            </button>
+            <button
+              aria-pressed={flash}
+              onClick={async () => {
+                try {
+                  if (!facing) await lens.hardware("torch", !flash);
+                  light(!flash);
+                } catch (e) {
+                  note(errorText(e));
+                }
+              }}
+            >
+              {facing ? "Selfie light" : "Flash"}
+            </button>
+            {facing && (
+              <button aria-pressed={mirror} onClick={() => reflect(!mirror)}>
+                Mirror
+              </button>
+            )}
+          </div>
+          <Effects lens={lens} onFlip={flip} />
+        </>
+      )}
       <div className="row captureActions">
         {!recording && (
           <button
             type="button"
             className="primary"
-            disabled={!lens}
-            onClick={() =>
-              lens?.canvas.toBlob(
-                (blob) =>
-                  blob &&
-                  done(new File([blob], "Cecilia.jpg", { type: "image/jpeg" })),
-                "image/jpeg",
-                0.94,
-              )
-            }
+            disabled={!lens || !!remaining || switching}
+            onClick={capture}
           >
             <Camera />
             Take photo
@@ -260,7 +372,7 @@ export function Capture({
         <button
           type="button"
           className="primary"
-          disabled={!lens}
+          disabled={!lens || !!remaining || switching}
           onClick={video}
         >
           {recording ? (

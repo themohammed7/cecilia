@@ -89,9 +89,38 @@ export function Dialog({
     </dialog>
   );
 }
-export function formatTime(iso: string) {
-  return new Date(iso).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+const clockFormat = new Intl.DateTimeFormat("en-US", {
+  hour: "numeric",
+  minute: "2-digit",
+  hour12: true,
+});
+export function formatTime(iso: string | number) {
+  return clockFormat.format(new Date(iso)).replace(/[\u00a0\u202f]/g, " ");
+}
+export function formatStamp(iso: string | number) {
+  return new Date(iso).toLocaleDateString() + " · " + formatTime(iso);
+}
+export function usePhoneViewport() {
+  useEffect(() => {
+    const v = window.visualViewport,
+      root = document.documentElement;
+    if (!v) return;
+    const resize = () => {
+      if (v.scale > 1.01) return;
+      root.style.setProperty("--visible-height", Math.floor(v.height) + "px");
+      root.style.setProperty(
+        "--visible-top",
+        Math.max(0, Math.floor(v.offsetTop)) + "px",
+      );
+    };
+    resize();
+    v.addEventListener("resize", resize);
+    v.addEventListener("scroll", resize);
+    return () => {
+      v.removeEventListener("resize", resize);
+      v.removeEventListener("scroll", resize);
+      root.style.removeProperty("--visible-height");
+      root.style.removeProperty("--visible-top");
+    };
+  }, []);
 }

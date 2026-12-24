@@ -27,6 +27,7 @@ import { preparePhoto } from "@/lib/chat/photos";
 import type { Room, Message } from "@/lib/chat/room";
 
 const tools = [
+  { name: "Direct transfer", icon: Paperclip, accept: "*/*" },
   { name: "Gallery", icon: Images, accept: "image/*,video/*" },
   { name: "Camera", icon: Camera, accept: "image/*" },
   {
@@ -47,16 +48,36 @@ const tools = [
 
 type Tray = "Attach";
 function FilePreview({ file }: { file: File }) {
-  const ref = useRef<HTMLImageElement>(null);
+  const ref = useRef<HTMLImageElement | HTMLVideoElement | null>(null);
   useEffect(() => {
     if (!ref.current) return;
     const url = URL.createObjectURL(file);
     ref.current.src = url;
     return () => URL.revokeObjectURL(url);
   }, [file]);
+  if (file.type.startsWith("video/"))
+    return (
+      <video
+        ref={(el) => {
+          ref.current = el;
+        }}
+        controls
+        playsInline
+        className="draftImage"
+        aria-label="Video preview"
+      />
+    );
   if (!file.type.startsWith("image/")) return <Paperclip size={17} />;
-  // eslint-disable-next-line @next/next/no-img-element -- Render the local attachment before sending.
-  return <img ref={ref} alt="Attachment preview" className="draftImage" />;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element -- Render the local attachment before sending.
+    <img
+      ref={(el) => {
+        ref.current = el;
+      }}
+      alt="Attachment preview"
+      className="draftImage"
+    />
+  );
 }
 export function Composer({
   peer,
@@ -103,6 +124,19 @@ export function Composer({
   }, [room, draftKey]);
   function select(f?: File, isSticker = false) {
     if (!f || sending || !live.current) return;
+    if (f.size > 12 * 1024 * 1024) {
+      open(null);
+      if (
+        !window.confirm(
+          "Send this large file directly to @" +
+            peer.handle +
+            "? You both need to stay online. This can reveal network addresses to one another.",
+        )
+      )
+        return;
+      void room.direct.start(peer, f).catch((e) => room.notify(errorText(e)));
+      return;
+    }
     try {
       const incoming = normalizeAttachment(f, isSticker);
       one(false);
@@ -115,6 +149,8 @@ export function Composer({
     }
   }
   function choose(name: string) {
+    if (name === "Camera" && room.calls.current)
+      return room.notify("Use Gallery during a call.");
     if (name === "Camera") {
       open(null);
       showCamera(true);
@@ -228,6 +264,15 @@ export function Composer({
     if (sending || recording || (!text.trim() && !file)) return;
     if (text.length > 4000)
       return room.notify("Use 4,000 characters or fewer.");
+    // Keep the same editable node and focus while the request is pending.
+    const box = field.current;
+    if (box) {
+      box.textContent = "";
+      box.focus({ preventScroll: true });
+    }
+    setText("");
+    room.drafts.delete(draftKey);
+    let firstSent = false;
     setSending(true);
     open(null);
     try {
@@ -270,17 +315,27 @@ export function Composer({
           sendFile,
         );
         if (i === 0) {
-          if (field.current) field.current.textContent = "";
-          setText("");
+          firstSent = true;
           clearReply();
         }
         setFile(items[i + 1]);
         batch(items.slice(i + 2).filter((f): f is File => !!f));
       }
       one(false);
-      room.drafts.delete(draftKey);
-      requestAnimationFrame(() => field.current?.focus());
     } catch (e) {
+      if (!firstSent && text) {
+        const restored = [
+          text,
+          field.current?.innerText || room.drafts.get(draftKey),
+        ]
+          .filter(Boolean)
+          .join("\n");
+        room.drafts.set(draftKey, restored);
+        if (field.current) {
+          field.current.textContent = restored;
+          setText(restored);
+        }
+      }
       room.notify(errorText(e));
     } finally {
       setSending(false);
@@ -509,7 +564,9 @@ export function Composer({
                 </button>
               ))}
             </div>
-            <small>Up to 12 MB each · Paste or use your device keyboard</small>
+            <small>
+              Chat files up to 12 MB · Use Direct transfer for larger files
+            </small>
           </section>
         )}
         <div className="row">
@@ -521,6 +578,32 @@ export function Composer({
             accept={mediaTypes}
             onChange={(e) => {
               const files = Array.from(e.target.files ?? []);
+              if (
+                files.length === 1 &&
+                (fileMode.current === "Direct transfer" ||
+                  files[0].size > 12 * 1024 * 1024)
+              ) {
+                if (
+                  !window.confirm(
+                    "Offer " +
+                      files[0].name +
+                      " directly to @" +
+                      peer.handle +
+                      "? You must both keep Cecilia open. Your network addresses may be visible to each other.",
+                  )
+                ) {
+                  fileMode.current = "";
+                  e.target.value = "";
+                  return;
+                }
+                fileMode.current = "";
+                e.target.value = "";
+                open(null);
+                void room.direct
+                  .start(peer, files[0])
+                  .catch((err) => room.notify(errorText(err)));
+                return;
+              }
               try {
                 if (files.length > 10)
                   throw Error("Choose up to 10 files together.");
@@ -550,7 +633,13 @@ export function Composer({
             type="button"
             className="icon"
             title="Camera and effects"
-            onClick={() => choose("Camera")}
+            onClick={() =>
+              room.calls.current
+                ? room.notify(
+                    "Use the call camera or share from Gallery during a call.",
+                  )
+                : choose("Camera")
+            }
             disabled={sending}
           >
             <ScanFace />
@@ -562,7 +651,7 @@ export function Composer({
             aria-label="Message"
             aria-multiline="true"
             data-placeholder={file ? "Add a caption" : "Message"}
-            contentEditable={!sending}
+            contentEditable={true}
             suppressContentEditableWarning
             onPaste={(e) => {
               e.preventDefault();
@@ -591,7 +680,7 @@ export function Composer({
               }
             }}
           />
-          {!text.trim() && !file ? (
+          {!text.trim() && !file && !sending ? (
             <button
               type="button"
               className="send"
@@ -601,12 +690,24 @@ export function Composer({
               <Mic />
             </button>
           ) : (
-            <button className="send" title="Send message" disabled={sending}>
+            <button
+              className="send"
+              title="Send message"
+              onPointerDown={(e) => {
+                if (document.activeElement === field.current)
+                  e.preventDefault();
+              }}
+              disabled={sending}
+            >
               <SendHorizontal />
             </button>
           )}
         </div>
-        {sending && <small role="status">Encrypting and sending…</small>}
+        {sending && (
+          <small className="sr-only" role="status">
+            Encrypting and sending…
+          </small>
+        )}
       </form>
     </>
   );

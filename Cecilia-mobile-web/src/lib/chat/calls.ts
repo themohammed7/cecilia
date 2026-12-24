@@ -43,7 +43,7 @@ function stop(stream?: MediaStream) {
 }
 
 // Wait for a complete local description so candidates travel inside the encrypted offer/answer.
-async function gather(pc: RTCPeerConnection) {
+export async function gather(pc: RTCPeerConnection) {
   if (pc.iceGatheringState === "complete") return;
   await new Promise<void>((resolve) => {
     const done = () => {
@@ -247,7 +247,10 @@ export class Calls {
     }
   }
   start(peer: Contact, video: boolean) {
-    if (this.current) return;
+    if (this.current) {
+      this.notify("Finish the current call first.");
+      return;
+    }
     this.current = { peer, video, id: crypto.randomUUID(), phase: "Calling…" };
     void this.connect();
   }

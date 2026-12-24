@@ -1,5 +1,7 @@
+import { formatStamp, usePhoneViewport } from "./Shared";
 import {
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -61,7 +63,7 @@ import { Avatar, Dialog, formatTime } from "./Shared";
 import { CallView } from "./CallView";
 import { Management, Blocked } from "./Management";
 import { Notifications } from "./Notifications";
-import { syncPush } from "@/lib/chat/notifications";
+import { syncPush, expireMutes } from "@/lib/chat/notifications";
 import { photoTypes, preparePhoto } from "@/lib/chat/photos";
 import { Appearance, useAppearance } from "./Appearance";
 import {
@@ -74,6 +76,9 @@ import {
   flag,
 } from "./Settings";
 import { Updates } from "./Updates";
+import { Storage } from "./Storage";
+import { TransferPanel } from "./TransferPanel";
+import { removeDeviceCopies } from "@/lib/chat/vault";
 import { callLog } from "@/lib/chat/calls";
 import { Thread } from "./Thread";
 
@@ -86,6 +91,8 @@ type Props = {
 };
 const chatFilters = ["All", "Unread", "Favorites", "Archived"] as const;
 type Panel =
+  | "actions"
+  | "storage"
   | "privacy"
   | "qr"
   | "manage"
@@ -132,11 +139,38 @@ export function Messenger({
   exit,
   reset,
 }: Props) {
+  usePhoneViewport();
   const [me, setMe] = useState(initial);
   const [draftPhoto, preview] = useState<string | null>();
   const defaults = useAppearance(initial);
   const [chatFilter, setChatFilter] =
     useState<(typeof chatFilters)[number]>("All");
+  const [targets, selectTargets] = useState<string[]>([]);
+  const hold = useRef<{ x: number; y: number; timer: number } | null>(null);
+  const swallowed = useRef(false);
+  const pull = useRef<number | null>(null);
+  const [pullSize, pulling] = useState(0);
+  function cancelHold() {
+    if (hold.current) window.clearTimeout(hold.current.timer);
+    hold.current = null;
+  }
+  function actions(contact: string) {
+    cancelHold();
+    swallowed.current = true;
+    window.setTimeout(() => {
+      swallowed.current = false;
+    }, 550);
+    if (locks.includes(contact) && hasPin()) {
+      chooseChat(contact);
+      return;
+    }
+    selectTargets([contact]);
+    show("actions");
+  }
+  function refreshList() {
+    room.refresh();
+    room.notify("Refreshing chats…");
+  }
   const [favorites, setFavorites] = useState(() =>
     readList(me.id, "favorites"),
   );
@@ -204,17 +238,24 @@ export function Messenger({
   }, [locked, room]);
   useEffect(() => room.connect(), [room]);
   useEffect(() => {
-    if (local) return;
+    const tick = () => {
+      if (expireMutes(me.id)) void syncPush(me.id).catch(() => {});
+    };
+    tick();
+    const timer = setInterval(tick, 60000);
     const sync = () => {
       void syncPush(me.id).catch(() => {});
     };
     sync();
     window.addEventListener("online", sync);
-    return () => window.removeEventListener("online", sync);
+    return () => {
+      window.removeEventListener("online", sync);
+      clearInterval(timer);
+    };
   }, [me.id]);
   useEffect(() => {
     if (local || locked || loading) return;
-    const open = (data: { owner?: string; peer?: string }) => {
+    const open = (data: { owner?: string; peer?: string; reply?: boolean }) => {
       if (data.owner !== me.id || !data.peer) return;
       room.refresh();
       if (!friends.some((p) => p.id === data.peer && p.status === "chat"))
@@ -225,6 +266,15 @@ export function Messenger({
       setFilter("");
       setPanel(null);
       room.select(data.peer);
+      if (data.reply)
+        setTimeout(() => {
+          if (room.state.id === data.peer)
+            document
+              .querySelector<HTMLElement>(
+                '[role="textbox"][aria-label="Message"]',
+              )
+              ?.focus();
+        }, 240);
     };
     const hash = new URLSearchParams(location.hash.slice(1));
     if (hash.has("alert")) {
@@ -234,10 +284,50 @@ export function Messenger({
         location.pathname + location.search,
       );
       queueMicrotask(() =>
-        open({ owner: hash.get("alert") ?? "", peer: hash.get("peer") ?? "" }),
+        open({
+          reply: hash.has("reply"),
+          owner: hash.get("alert") ?? "",
+          peer: hash.get("peer") ?? "",
+        }),
       );
     }
     const receive = (event: MessageEvent) => {
+      if (event.data?.type === "cecilia-preview" && event.ports[0]) {
+        const { peer, owner, created } = event.data;
+        const answer = () => {
+          const p = room.state.friends.find(
+            (f) => f.id === peer && f.status === "chat",
+          );
+          const allowed =
+            owner === me.id &&
+            p?.last &&
+            p.last.sender === peer &&
+            !p.last.deleted &&
+            !p.last.once_only &&
+            Date.parse(p.last.expires) > Date.now() &&
+            Math.abs(Date.parse(p.last.created) - Date.parse(created)) < 2000 &&
+            !!localStorage.getItem("preview:" + me.id) &&
+            !localStorage.getItem(pref(me.id, "pin")) &&
+            !locks.includes(peer) &&
+            room.canPreview;
+          event.ports[0].postMessage(
+            allowed && p
+              ? p.name + " · " + (p.preview || "Message").slice(0, 110)
+              : "",
+          );
+        };
+        const previous = room.state.friends.find((f) => f.id === peer)?.last;
+        if (
+          owner === me.id &&
+          localStorage.getItem("preview:" + me.id) &&
+          !localStorage.getItem(pref(me.id, "pin")) &&
+          (!previous ||
+            Date.parse(previous.created) < Date.parse(created) - 2000)
+        ) {
+          room.refresh();
+          window.setTimeout(answer, 430);
+        } else answer();
+      }
       if (event.data?.type === "cecilia-open") open(event.data);
     };
     navigator.serviceWorker?.addEventListener("message", receive);
@@ -306,6 +396,7 @@ export function Messenger({
     };
   }, [me, room]);
   function chooseChat(target: string) {
+    localStorage.removeItem(pref(me.id, "hidden:" + target));
     if (hasPin() && locks.includes(target)) {
       room.setLocked(true);
       lock(true);
@@ -436,11 +527,88 @@ export function Messenger({
       if (accept) room.select(p.id);
     });
   }
+  const selected = friends.filter(
+    (p) => p.status === "chat" && targets.includes(p.id),
+  );
+  const single = selected.length === 1 ? selected[0] : null;
+  const toggled = (
+    list: string[],
+    active = !targets.every((i) => list.includes(i)),
+  ) => [
+    ...list.filter((i) => !targets.includes(i)),
+    ...(active ? targets : []),
+  ];
+  function listChange(
+    key: string,
+    values: string[],
+    apply: (v: string[]) => void,
+    active?: boolean,
+  ) {
+    const next = toggled(values, active);
+    localStorage.setItem(
+      key === "pins" ? savedPins : pref(me.id, key),
+      JSON.stringify(next),
+    );
+    apply(next);
+  }
+  function muted(p: Friend) {
+    return !!localStorage.getItem("muted:" + me.id + ":" + p.id);
+  }
+  function mute(hours: number) {
+    for (const p of selected) {
+      const key = "muted:" + me.id + ":" + p.id;
+      if (hours === 0) localStorage.removeItem(key);
+      else
+        localStorage.setItem(
+          key,
+          hours < 0 ? "yes" : String(now + hours * 3600000),
+        );
+    }
+    void syncPush(me.id).catch(() =>
+      room.notify("Reconnect to sync notification settings."),
+    );
+    close();
+  }
+  const unread = selected.some((p) => p.unread || marked.includes(p.id));
+  async function clearSelected(hide: boolean) {
+    if (
+      !window.confirm(
+        (hide ? "Delete" : "Clear") +
+          " " +
+          selected.length +
+          " chat(s) for you? This removes your messages on all devices, and call history, saved chat files and drafts here. Your contacts keep their copies. This cannot be undone.",
+      )
+    )
+      return;
+    await run(async () => {
+      for (const p of selected) {
+        await rpc("clear_mine", { peer: p.id });
+        if (hide) localStorage.setItem(pref(me.id, "hidden:" + p.id), "yes");
+        if (id === p.id) room.select(null);
+        await room.purge(p.id);
+      }
+      listChange("unread", marked, mark, false);
+      if (hide) {
+        listChange("pins", pins, setPins, false);
+        listChange("archive", archives, setArchives, false);
+        listChange("favorites", favorites, setFavorites, false);
+      }
+      room.refresh();
+      room.notify(
+        hide
+          ? "Deleted for you. Find contacts under Contacts."
+          : "Cleared for you.",
+      );
+    });
+  }
   const matched = friends
     .filter(
       (p) =>
         (tab !== "Chats" ||
-          archives.includes(p.id) === (chatFilter === "Archived")) &&
+          ((!localStorage.getItem(pref(me.id, "hidden:" + p.id)) ||
+            p.last ||
+            p.status !== "chat") &&
+            archives.includes(p.id) === (chatFilter === "Archived"))) &&
         (chatFilter !== "Favorites" ||
           (p.status === "chat" && favorites.includes(p.id))) &&
         (chatFilter !== "Unread" ||
@@ -580,6 +748,17 @@ export function Messenger({
                       <Bell /> Notifications <ChevronRight />
                     </button>
                   )}
+                  <button
+                    className="option"
+                    onClick={() => {
+                      selectTargets([]);
+                      show("storage");
+                    }}
+                  >
+                    <FolderOpen />
+                    Storage and backup
+                    <ChevronRight />
+                  </button>
                   <button className="option" onClick={() => show("themes")}>
                     <Palette />
                     Themes and wallpapers <ChevronRight />
@@ -666,6 +845,15 @@ export function Messenger({
               <div className="sideHead">
                 <header>
                   <h2 className="grow">{tab}</h2>
+                  {tab === "Chats" && (
+                    <button
+                      title="Refresh chats"
+                      className="icon"
+                      onClick={refreshList}
+                    >
+                      <RefreshCw size={19} />
+                    </button>
+                  )}
                   {!paired && (
                     <button
                       title="New chat"
@@ -705,7 +893,42 @@ export function Messenger({
                   </div>
                 )}
               </div>
-              <div className="contacts">
+              <div
+                className="contacts"
+                onTouchStart={(e) => {
+                  pull.current =
+                    tab === "Chats" &&
+                    e.currentTarget.scrollTop <= 0 &&
+                    e.touches.length === 1
+                      ? e.touches[0].clientY
+                      : null;
+                }}
+                onTouchMove={(e) => {
+                  if (pull.current === null) return;
+                  const y = e.touches[0].clientY - pull.current;
+                  if (y < 0 || e.currentTarget.scrollTop > 0) {
+                    pull.current = null;
+                    pulling(0);
+                  } else if (y > 15) {
+                    cancelHold();
+                    pulling(Math.min(90, y));
+                  }
+                }}
+                onTouchCancel={() => {
+                  pull.current = null;
+                  pulling(0);
+                }}
+                onTouchEnd={() => {
+                  if (pullSize >= 75) refreshList();
+                  pull.current = null;
+                  pulling(0);
+                }}
+              >
+                {pullSize > 0 && (
+                  <small className="pullNotice">
+                    {pullSize >= 75 ? "Release to refresh" : "Pull to refresh"}
+                  </small>
+                )}
                 {tab === "Updates" ? (
                   stories ? (
                     <Updates
@@ -740,8 +963,7 @@ export function Messenger({
                           <div className="grow truncate">
                             <strong>{f.name}</strong>
                             <small>
-                              {entry.label} ·{" "}
-                              {new Date(entry.at).toLocaleString()}
+                              {entry.label} · {formatStamp(entry.at)}
                             </small>
                           </div>
                           {entry.video ? <Video /> : <Phone />}
@@ -809,7 +1031,46 @@ export function Messenger({
                           className={
                             "contact row " + (p.id === id ? "active" : "")
                           }
-                          onClick={() => chooseChat(p.id)}
+                          onPointerDown={(e) => {
+                            if (e.button !== 0 || paired) return;
+                            cancelHold();
+                            hold.current = {
+                              x: e.clientX,
+                              y: e.clientY,
+                              timer: window.setTimeout(
+                                () => actions(p.id),
+                                500,
+                              ),
+                            };
+                          }}
+                          onPointerMove={(e) => {
+                            if (
+                              hold.current &&
+                              Math.hypot(
+                                hold.current.x - e.clientX,
+                                hold.current.y - e.clientY,
+                              ) > 10
+                            )
+                              cancelHold();
+                          }}
+                          onPointerUp={cancelHold}
+                          onPointerLeave={cancelHold}
+                          onPointerCancel={cancelHold}
+                          onContextMenu={(e) => {
+                            if (!paired) {
+                              e.preventDefault();
+                              actions(p.id);
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "F10" && e.shiftKey && !paired) {
+                              e.preventDefault();
+                              actions(p.id);
+                            }
+                          }}
+                          onClick={() => {
+                            if (!swallowed.current) chooseChat(p.id);
+                          }}
                         >
                           <Avatar person={p} />
                           <div className="grow truncate">
@@ -821,14 +1082,25 @@ export function Messenger({
                                   ? "@" + p.handle
                                   : p.typing && Date.parse(p.typing) > now
                                     ? "Typing…"
-                                    : p.last && Date.parse(p.last.expires) > now
-                                      ? p.preview
-                                      : "@" + p.handle}
+                                    : room.drafts.get(
+                                          "draft:" + me.id + ":" + p.id,
+                                        )
+                                      ? "Draft · " +
+                                        room.drafts.get(
+                                          "draft:" + me.id + ":" + p.id,
+                                        )
+                                      : p.last &&
+                                          Date.parse(p.last.expires) > now
+                                        ? p.preview
+                                        : "@" + p.handle}
                             </small>
                           </div>
                           <div className="read">
                             {p.last && Date.parse(p.last.expires) > now && (
                               <time>{formatTime(p.last.created)}</time>
+                            )}
+                            {muted(p) && (
+                              <BellOff size={13} aria-label="Muted" />
                             )}
                             {(pins.includes(p.id) ||
                               favorites.includes(p.id)) && (
@@ -1275,6 +1547,8 @@ export function Messenger({
               const pw = String(new FormData(e.currentTarget).get("password"));
               void run(async () => {
                 await deleteAccount(me, pw);
+                await removeDeviceCopies(me.id).catch(() => {});
+                localStorage.removeItem("calls:" + me.id);
                 reset();
               });
             }}
@@ -1341,6 +1615,17 @@ export function Messenger({
             </div>
           </div>
           {peer.about && <p>{peer.about}</p>}
+          <button
+            className="option"
+            onClick={() => {
+              selectTargets([peer.id]);
+              show("storage");
+            }}
+          >
+            <FolderOpen />
+            Export chat
+            <ChevronRight />
+          </button>
           <button className="option" onClick={() => show("shared")}>
             <FolderOpen />
             Media, links and files
@@ -1595,11 +1880,173 @@ export function Messenger({
           ))}
         </Dialog>
       )}
+      {panel === "storage" && !locked && (
+        <Storage room={room} initial={targets} close={close} />
+      )}
+      {panel === "actions" && !locked && (
+        <Dialog
+          title={single?.name || selected.length + " chats"}
+          close={close}
+        >
+          {alert}
+          <details className="settingBox">
+            <summary>Select chats · {selected.length}</summary>
+            {friends
+              .filter((p) => p.status === "chat" && !locks.includes(p.id))
+              .map((p) => (
+                <label key={p.id} className="check">
+                  <input
+                    type="checkbox"
+                    checked={targets.includes(p.id)}
+                    disabled={targets.length === 1 && targets.includes(p.id)}
+                    onChange={(e) =>
+                      selectTargets(
+                        e.target.checked
+                          ? [...targets, p.id]
+                          : targets.filter((t) => t !== p.id),
+                      )
+                    }
+                  />
+                  {p.name} · @{p.handle}
+                </label>
+              ))}
+          </details>
+          {!!selected.length && (
+            <fieldset disabled={busy} className="stack menuGrid">
+              <button
+                className="option"
+                onClick={() => {
+                  listChange("pins", pins, setPins);
+                  close();
+                }}
+              >
+                <Pin />
+                {targets.every((i) => pins.includes(i)) ? "Unpin" : "Pin"}
+              </button>
+              <button
+                className="option"
+                onClick={() => {
+                  listChange("favorites", favorites, setFavorites);
+                  close();
+                }}
+              >
+                <Heart />
+                {targets.every((i) => favorites.includes(i))
+                  ? "Unfavorite"
+                  : "Favorite"}
+              </button>
+              <button
+                className="option"
+                onClick={() => {
+                  listChange("archive", archives, setArchives);
+                  close();
+                }}
+              >
+                <Archive />
+                {targets.every((i) => archives.includes(i))
+                  ? "Unarchive"
+                  : "Archive"}
+              </button>
+              <button
+                className="option"
+                onClick={() =>
+                  run(async () => {
+                    if (unread)
+                      for (const p of selected)
+                        if (p.last && p.unread)
+                          await rpc("seen", {
+                            peer: p.id,
+                            through: p.last.created,
+                          });
+                    listChange("unread", marked, mark, !unread);
+                    room.refresh();
+                  })
+                }
+              >
+                <Mail />
+                {unread ? "Mark read" : "Mark unread"}
+              </button>
+              {selected.some(muted) && (
+                <button className="option" onClick={() => mute(0)}>
+                  <Bell />
+                  Unmute
+                </button>
+              )}
+              <button className="option" onClick={() => show("storage")}>
+                <FolderOpen />
+                Export
+              </button>
+              {single && (
+                <button
+                  className="option"
+                  onClick={() => {
+                    chooseChat(single.id);
+                    show("details");
+                  }}
+                >
+                  <ContactRound />
+                  Chat details
+                </button>
+              )}
+              <details className="settingBox wide">
+                <summary>Mute notifications</summary>
+                <div className="row">
+                  {[8, 168, -1].map((h, i) => (
+                    <button className="link" key={h} onClick={() => mute(h)}>
+                      {["8 hours", "7 days", "Always"][i]}
+                    </button>
+                  ))}
+                </div>
+                <small>Timed mutes sync when Cecilia is open.</small>
+              </details>
+              <button
+                className="option danger"
+                onClick={() => clearSelected(false)}
+              >
+                <Trash2 />
+                Clear for me
+              </button>
+              <button
+                className="option danger"
+                onClick={() => clearSelected(true)}
+              >
+                <Trash2 />
+                Delete for me
+              </button>
+              {single && (
+                <>
+                  <button
+                    className="option danger"
+                    onClick={() => {
+                      room.select(single.id);
+                      show("block");
+                    }}
+                  >
+                    <Ban />
+                    Block
+                  </button>
+                  <button
+                    className="option danger"
+                    onClick={() => {
+                      room.select(single.id);
+                      show("remove");
+                    }}
+                  >
+                    <Trash2 />
+                    Remove for both
+                  </button>
+                </>
+              )}
+            </fieldset>
+          )}
+        </Dialog>
+      )}
       {panel === "remove" && peer && (
         <Dialog title="Remove contact?" close={close}>
           <p>
             This removes the conversation with @{peer.handle} and all its
-            attachments for both of you.
+            attachments for both of you. Local drafts, cached files and your
+            call history with this contact on this device will also be erased.
           </p>
           {alert}
           <button
@@ -1608,6 +2055,7 @@ export function Messenger({
             onClick={() =>
               run(async () => {
                 await room.action("remove", { peer: peer.id });
+                await room.purge(peer.id);
                 room.select(null);
               })
             }
@@ -1616,7 +2064,19 @@ export function Messenger({
           </button>
         </Dialog>
       )}
-      {call && <CallView call={call} calls={room.calls} />}
+      {!locked && <TransferPanel room={room} />}
+      {call && (
+        <CallView
+          key={call.id}
+          call={call}
+          calls={room.calls}
+          chat={() => {
+            show(null);
+            navigate("Chats");
+            chooseChat(call.peer.id);
+          }}
+        />
+      )}
     </main>
   );
 }

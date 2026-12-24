@@ -43,6 +43,8 @@ export type Identity = Profile &
   Account & { secret: CryptoKey; recovery: string };
 export type Note = {
   deleted?: boolean;
+  staged?: boolean;
+  device_only?: boolean;
   sender_old_pub?: string | null;
   target_old_pub?: string | null;
   id: string;
@@ -78,7 +80,17 @@ export type Inbox = {
 };
 export type Signal = {
   call: string;
-  type: "offer" | "answer" | "end" | "busy" | "relay";
+  type:
+    | "offer"
+    | "answer"
+    | "end"
+    | "busy"
+    | "relay"
+    | "direct-offer"
+    | "direct-answer"
+    | "direct-end";
+  name?: string;
+  size?: number;
   video: boolean;
   sdp?: string;
 };

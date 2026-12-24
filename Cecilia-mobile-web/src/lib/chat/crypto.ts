@@ -172,3 +172,54 @@ export async function storyKey(encoded?: string) {
   const code = encoded ?? encode(crypto.getRandomValues(new Uint8Array(32)));
   return { code, key: await recoveryKey(code) };
 }
+
+const archiveLabel = "Cecilia device backup v1";
+async function archiveKey(password: string, salt: Uint8Array<ArrayBuffer>) {
+  if (password.length < 12)
+    throw Error("Enter a passphrase of at least 12 characters.");
+  const key = await crypto.subtle.importKey(
+    "raw",
+    utf8.encode(password),
+    "PBKDF2",
+    false,
+    ["deriveKey"],
+  );
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations: 600000 },
+    key,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+export async function sealArchive(password: string, data: unknown) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  return (
+    "CEC1." +
+    encode(salt) +
+    "." +
+    (await encrypt(
+      await archiveKey(password, salt),
+      utf8.encode(JSON.stringify(data)),
+      archiveLabel,
+    ))
+  );
+}
+export async function readArchive<T>(
+  password: string,
+  body: string,
+): Promise<T> {
+  const [version, salt, box, ...more] = body.split(".");
+  if (version !== "CEC1" || !salt || !box || more.length || salt.length !== 24)
+    throw Error("Invalid Cecilia backup.");
+  try {
+    const raw = await decrypt(
+      await archiveKey(password, decode(salt)),
+      box,
+      archiveLabel,
+    );
+    return JSON.parse(new TextDecoder().decode(raw));
+  } catch {
+    throw Error("Incorrect passphrase or damaged backup.");
+  }
+}

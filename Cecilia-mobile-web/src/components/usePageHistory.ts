@@ -13,11 +13,10 @@ type Actions = {
 
 function dismissLayer() {
   const dialog = Array.from(
-    document.querySelectorAll<HTMLDialogElement>("dialog[open]"),
+    document.querySelectorAll<HTMLDialogElement>("dialog[open]:not(.callMini)"),
   ).at(-1);
   if (dialog) {
-    if (!dialog.classList.contains("call"))
-      dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
+    dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
     return true;
   }
   for (const item of ["recording", "picker", "attachment", "reply", "search"]) {

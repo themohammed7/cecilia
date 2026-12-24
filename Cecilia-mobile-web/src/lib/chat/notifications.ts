@@ -16,7 +16,21 @@ export function pushEnabled(owner: string) {
     Notification.permission === "granted"
   );
 }
+export function expireMutes(owner: string) {
+  const prefix = "muted:" + owner + ":";
+  let changed = false;
+  for (const k of Object.keys(localStorage)) {
+    if (!k.startsWith(prefix)) continue;
+    const t = Number(localStorage.getItem(k));
+    if (t > 0 && t <= Date.now()) {
+      localStorage.removeItem(k);
+      changed = true;
+    }
+  }
+  return changed;
+}
 function preferences(owner: string) {
+  expireMutes(owner);
   const prefix = "muted:" + owner + ":";
   return {
     quiet: !!localStorage.getItem("quiet:" + owner),

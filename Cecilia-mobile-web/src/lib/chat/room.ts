@@ -2,7 +2,15 @@ import { pushEnabled, showAlert } from "./notifications";
 import { validAttachment } from "./attachments";
 import { listen, local, paired, remoteTest, rpc } from "./api";
 import { channel, openFile, openNote, seal } from "./crypto";
-import { Calls, type Call } from "./calls";
+import { Direct } from "./direct";
+import {
+  cachedEnvelope,
+  keepEnvelope,
+  forgetEnvelope,
+  localMode,
+  sweep,
+} from "./vault";
+import { Calls, callLog, type Call } from "./calls";
 import {
   errorText,
   type Person,
@@ -15,7 +23,20 @@ import {
   maxFile,
 } from "./types";
 
-export const reactions = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+export const reactions = [
+  "👍",
+  "❤️",
+  "😂",
+  "😮",
+  "😢",
+  "🙏",
+  "😍",
+  "🥳",
+  "🔥",
+  "👏",
+  "😁",
+  "💯",
+];
 export type Message = Note & {
   content: Content;
   mine?: string;
@@ -54,6 +75,9 @@ export class Room {
     call: null,
   };
   private locked = false;
+  get canPreview() {
+    return this.active && !this.locked;
+  }
   setLocked(value: boolean) {
     this.locked = value;
   }
@@ -80,6 +104,7 @@ export class Room {
   private lastContact = Date.now();
   private limit = 60;
   private toastTimer?: ReturnType<typeof setTimeout>;
+  readonly direct = new Direct((p, s) => this.post(p, s, "signal"));
   readonly calls = new Calls(
     (p, s) => this.post(p, s, "signal"),
     (call) => {
@@ -88,7 +113,7 @@ export class Room {
         this.ringingOffer = undefined;
         void rpc("ack", { id }).catch(() => {});
       }
-      this.patch({ call });
+      this.patch({ call, ...(call ? { toast: "" } : {}) });
     },
     (msg) => this.notify(msg),
     async (peer) => (await this.cipher(peer)).key,
@@ -116,8 +141,19 @@ export class Room {
   };
   connect() {
     this.active = true;
+    const tidy = () => {
+      void sweep(this.me.id).catch(() => {});
+    };
+    tidy();
+    const cleanup = setInterval(tidy, 300000);
     const unsubscribe = listen(this.me.id, this.refresh);
-    const loop = setInterval(this.refresh, local ? 1150 : 12000);
+    const loop = setInterval(
+      () => {
+        if (!document.hidden || this.calls.current || this.queue.length)
+          this.refresh();
+      },
+      local ? 1150 : 20000,
+    );
     const timer = setInterval(() => {
       if (
         remoteTest &&
@@ -142,7 +178,9 @@ export class Room {
       });
     }, 1000);
     window.addEventListener("online", this.refresh);
-    const hang = () => this.calls.end();
+    const hang = (event: PageTransitionEvent) => {
+      if (!event.persisted) this.calls.end();
+    };
     window.addEventListener("pagehide", hang);
     document.addEventListener("visibilitychange", this.refresh);
     this.refresh();
@@ -152,6 +190,8 @@ export class Room {
       this.queue = [];
       unsubscribe?.();
       clearInterval(loop);
+      clearInterval(cleanup);
+      this.direct.cancel(false);
       clearInterval(timer);
       clearTimeout(this.toastTimer);
       window.removeEventListener("pagehide", hang);
@@ -225,7 +265,29 @@ export class Room {
     if (blob && blob.size > maxFile)
       throw Error("The attachment limit is 12 MB.");
     const envelope = await seal(key, header, data, blob);
+    let staged = false;
+    if (
+      kind === "chat" &&
+      localMode(this.me.id) &&
+      !("once" in data && data.once)
+    ) {
+      try {
+        await keepEnvelope(
+          this.me.id,
+          peer.id,
+          header.id,
+          envelope,
+          peer.hours ? Date.now() + peer.hours * 3600000 : 253402214400000,
+        );
+        staged = true;
+      } catch {
+        throw Error(
+          "Cannot save on this device. Free space or disable device delivery.",
+        );
+      }
+    }
     const args = {
+      staged,
       peer: peer.id,
       id: header.id,
       kind,
@@ -243,7 +305,13 @@ export class Room {
       this.notify("Queued in this tab until you reconnect. Keep it open.");
       return;
     }
-    await this.action("send", args);
+    try {
+      await this.action("send", args);
+    } catch (e) {
+      if (staged && !(e instanceof TypeError))
+        void forgetEnvelope(this.me.id, peer.id, header.id).catch(() => {});
+      throw e;
+    }
   }
   typing(peer: Contact, activity = "typing") {
     if (Date.now() - this.typedAt < 3000) return;
@@ -272,26 +340,114 @@ export class Room {
   async edit(peer: Contact, message: Message, text: string) {
     const { key } = await this.cipher(peer);
     const { body } = await seal(key, message, {
+      ...message.content,
       text,
-      reply: message.content.reply,
     });
-    await this.action("edit", { id: message.id, body });
+    await this.action("edit", {
+      id: message.id,
+      body,
+      caption: message.attachment,
+    });
+    void forgetEnvelope(this.me.id, peer.id, message.id).catch(() => {});
+  }
+  async pages(peer: Contact) {
+    const notes: Note[] = [];
+    let first: Note | undefined;
+    for (;;) {
+      const result: Inbox = await rpc<Inbox>("inbox", {
+        peer: peer.id,
+        active: false,
+        limit: 500,
+        before: first?.created,
+        before_id: first?.id,
+      });
+      if (!result.messages.length || result.messages[0].id === first?.id) break;
+      notes.unshift(...result.messages);
+      if (result.messages.length < 500) break;
+      first = result.messages[0];
+    }
+    return notes.filter(
+      (n) =>
+        !n.deleted &&
+        !n.once_only &&
+        Date.parse(n.expires) > Date.now() + this.offset,
+    );
+  }
+  async purge(peer: string) {
+    if (this.direct.state?.peer.id === peer) this.direct.cancel();
+    if (this.calls.current?.peer.id === peer) this.calls.end("", false);
+    this.queue = this.queue.filter((n) => n.peer !== peer);
+    this.drafts.delete("draft:" + this.me.id + ":" + peer);
+    for (const [id, n] of this.clear)
+      if (n.target === peer || n.sender === peer) this.clear.delete(id);
+    for (const key of [
+      "draft:" + this.me.id + ":" + peer,
+      "cecilia:" + this.me.id + ":" + peer + ":stars",
+      "pinnedNote:" + this.me.id + ":" + peer,
+    ])
+      localStorage.removeItem(key);
+    localStorage.setItem(
+      "calls:" + this.me.id,
+      JSON.stringify(callLog(this.me.id).filter((v) => v.peer !== peer)),
+    );
+    this.patch({
+      pending: this.queue.length,
+      ...(this.state.id === peer ? { history: [] } : {}),
+    });
+    await sweep(this.me.id, peer).catch(() =>
+      this.notify("Check device storage. Local cleanup was interrupted."),
+    );
+  }
+  private async retain(peer: Contact, n: Note, file?: string) {
+    if (
+      !n.staged ||
+      n.device_only ||
+      n.once_only ||
+      n.deleted ||
+      !localMode(this.me.id) ||
+      n.attachment !== !!file
+    )
+      return;
+    try {
+      await keepEnvelope(
+        this.me.id,
+        peer.id,
+        n.id,
+        { body: n.body, file },
+        Date.parse(n.expires),
+      );
+      if (n.target === this.me.id)
+        await rpc("saved_local", { peer: peer.id, id: n.id, body: n.body });
+    } catch {
+      this.notify(
+        "Could not confirm device storage. Your chat stays in normal delivery.",
+      );
+    }
+  }
+  async encryptedFile(peer: Contact, n: Message) {
+    const saved =
+      !n.once_only && n.staged
+        ? await cachedEnvelope(this.me.id, peer.id, n.id)
+        : null;
+    if (saved?.file && saved.body === n.body) return saved.file;
+    if (n.device_only)
+      throw Error("File stored on another device. Restore a backup.");
+    return rpc<string>("file", { id: n.id, open: n.once_only });
   }
   async media(peer: Contact, n: Message) {
     const file = n.content.file;
     if (!file || !validAttachment(file)) throw Error("Unsupported media.");
     const { key } = await this.messageKey(peer, n);
-    const data = await openFile(
-      key,
-      n,
-      await rpc<string>("file", { id: n.id, open: n.once_only }),
-    );
+    const encrypted = await this.encryptedFile(peer, n);
+    const data = await openFile(key, n, encrypted);
     if (data.byteLength !== file.size) throw Error("File size did not match.");
+    await this.retain(peer, n, encrypted);
     return new Blob([data], { type: file.type });
   }
-  private async unpack(p: Contact, n: Note): Promise<Message> {
+  async unpack(p: Contact, n: Note, exporting = false): Promise<Message> {
     if (n.deleted) {
       this.clear.delete(n.id);
+      if (n.staged) void forgetEnvelope(this.me.id, p.id, n.id).catch(() => {});
       return {
         ...n,
         content: {
@@ -304,6 +460,15 @@ export class Room {
     }
     if (n.sender === this.me.id ? n.sender_old_pub : n.target_old_pub)
       return { ...n, content: { text: "Encrypted before your key reset" } };
+    if (n.device_only) {
+      const saved = await cachedEnvelope(this.me.id, p.id, n.id);
+      if (!saved)
+        return {
+          ...n,
+          content: { text: "Stored on another device. Restore a backup." },
+        };
+      n = { ...n, body: saved.body };
+    }
     const cached = this.clear.get(n.id);
     if (
       cached &&
@@ -342,7 +507,10 @@ export class Room {
         }).catch(() => "");
         if (reactions.includes(emoji)) m[own ? "mine" : "theirs"] = emoji;
       }
-      this.clear.set(n.id, m);
+      if (!exporting) {
+        this.clear.set(n.id, m);
+        if (!n.attachment) await this.retain(p, n);
+      }
       return m;
     } catch {
       return { ...n, content: { text: "Unable to verify this message." } };
@@ -422,6 +590,13 @@ export class Room {
         };
       }),
     );
+    if (
+      this.direct.state &&
+      !friends.some(
+        (p) => p.id === this.direct.state?.peer.id && p.status === "chat",
+      )
+    )
+      this.direct.cancel(false);
     const current = friends.find((p) => p.id === id && p.status === "chat");
     if (this.openPair && !id && friends[0]?.status === "chat") {
       this.openPair = false;
@@ -517,7 +692,10 @@ export class Room {
           const { key } = await this.cipher(peer);
           const s = await openNote<Signal>(key, n);
           if (this.active) {
-            await this.calls.signal(peer, s, now - Date.parse(n.created));
+            if (s.type.startsWith("direct-")) {
+              if (!this.locked) await this.direct.signal(peer, s);
+            } else
+              await this.calls.signal(peer, s, now - Date.parse(n.created));
             // Keep the encrypted offer available while ringing. A sleeping
             // tab must not consume it before a phone opens the push alert.
             if (

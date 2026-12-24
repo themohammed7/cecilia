@@ -65,6 +65,29 @@ export class Lens {
   private frame = 0;
   private ended = false;
   private facing = "user";
+  private switching = false;
+  get front() {
+    return this.facing === "user";
+  }
+  get track() {
+    return this.source.getVideoTracks()[0];
+  }
+  async hardware(field: "torch" | "zoom", value: number | boolean) {
+    const track = this.track;
+    const cap = track?.getCapabilities?.() as
+      { zoom?: { min: number; max: number }; torch?: boolean } | undefined;
+    if (!cap?.[field])
+      throw Error(
+        field === "torch"
+          ? "Flash unavailable on this lens."
+          : "Zoom unavailable on this lens.",
+      );
+    if (field === "zoom" && cap.zoom)
+      value = Math.min(cap.zoom.max, Math.max(cap.zoom.min, Number(value)));
+    await track.applyConstraints({
+      advanced: [{ [field]: value } as MediaTrackConstraintSet],
+    });
+  }
   private creating = false;
   private error = "";
   private lite: boolean;
@@ -82,6 +105,7 @@ export class Lens {
     this.video.muted = true;
     this.video.playsInline = true;
     const track = stream.getVideoTracks()[0];
+    this.facing = track.getSettings().facingMode || "user";
     const { width = 640, height = 480 } = track.getSettings();
     const ratio = Math.min(
       1,
@@ -207,31 +231,91 @@ export class Lens {
   mute(off: boolean) {
     this.source.getVideoTracks().forEach((t) => (t.enabled = !off));
   }
-  async flip() {
-    const next = this.facing === "user" ? "environment" : "user";
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { exact: next },
-        width: { ideal: 640 },
-        height: { ideal: 480 },
-      },
-    });
-    if (this.ended) {
-      stream.getTracks().forEach((t) => t.stop());
-      return;
+  async flip(remember = false) {
+    if (this.ended || this.switching) return;
+    this.switching = true;
+    const current = this.track,
+      previous = current?.getSettings();
+    const before = this.facing,
+      next = this.front ? "environment" : "user",
+      enabled = current?.enabled ?? true;
+    const acquire = async (
+      constraint: MediaTrackConstraints,
+      facing: string,
+    ) => {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 960 }, height: { ideal: 720 }, ...constraint },
+      });
+      const replacement = stream.getVideoTracks()[0];
+      if (this.ended) {
+        replacement.stop();
+        return;
+      }
+      const nextSettings = replacement.getSettings();
+      if (
+        facing !== before &&
+        previous?.deviceId &&
+        nextSettings.deviceId === previous.deviceId &&
+        nextSettings.facingMode !== next
+      ) {
+        replacement.stop();
+        throw Error("Same camera");
+      }
+      replacement.enabled = enabled;
+      this.source.addTrack(replacement);
+      this.facing = nextSettings.facingMode || facing;
+      this.video.srcObject = this.source;
+      this.points = undefined;
+      this.matte.width = 1;
+      try {
+        await this.video.play();
+      } catch (e) {
+        replacement.stop();
+        this.source.removeTrack(replacement);
+        throw e;
+      }
+    };
+    try {
+      // Some mobile camera stacks allow one hardware camera at a time.
+      // Keep audio and the output canvas track intact during a switch.
+      if (current) {
+        current.stop();
+        this.source.removeTrack(current);
+      }
+      try {
+        await acquire({ facingMode: { exact: next } }, next);
+      } catch {
+        if (this.ended) return;
+        const cameras = (
+          await navigator.mediaDevices.enumerateDevices().catch(() => [])
+        ).filter(
+          (x) =>
+            x.kind === "videoinput" &&
+            x.deviceId &&
+            x.deviceId !== previous?.deviceId,
+        );
+        const wanted =
+          cameras.find((d) =>
+            (next === "environment"
+              ? /back|rear|environment/i
+              : /front|user|face/i
+            ).test(d.label),
+          ) || cameras[0];
+        if (!wanted) throw Error("No other camera found");
+        await acquire({ deviceId: { exact: wanted.deviceId } }, next);
+      }
+      if (remember && !this.ended)
+        localStorage.setItem("cameraFacing:" + this.owner, this.facing);
+    } catch {
+      if (!this.ended && !this.track)
+        await acquire({ facingMode: before }, before);
+      throw Error(
+        "Could not switch cameras. The original camera was restored.",
+      );
+    } finally {
+      this.switching = false;
+      this.publish();
     }
-    const replacement = stream.getVideoTracks()[0];
-    this.source.getVideoTracks().forEach((t) => {
-      replacement.enabled = t.enabled;
-      t.stop();
-      this.source.removeTrack(t);
-    });
-    this.source.addTrack(replacement);
-    this.video.srcObject = this.source;
-    this.facing = next;
-    this.points = undefined;
-    this.matte.width = 1;
-    await this.video.play();
   }
   close() {
     this.ended = true;
@@ -284,6 +368,17 @@ export class Lens {
     const ctx = this.draw,
       { width: w, height: h } = this.canvas,
       o = this.options;
+    if (
+      o.filter === "Natural" &&
+      o.mask === "None" &&
+      o.back === "Off" &&
+      o.light === 100 &&
+      o.contrast === 100 &&
+      o.color === 100
+    ) {
+      ctx.drawImage(this.video, 0, 0, w, h);
+      return;
+    }
     if (time - this.lastScan > (this.lite ? 220 : 100)) {
       this.lastScan = time;
       try {

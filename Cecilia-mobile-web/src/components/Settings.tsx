@@ -1,3 +1,4 @@
+import { formatTime } from "./Shared";
 import { useEffect, useState } from "react";
 import {
   rpc,
@@ -419,7 +420,8 @@ export function PrivacySettings({
         <strong>On this browser</strong>
         {Object.entries({
           privacyScreen: "Hide Cecilia when switching apps",
-          ...(local ? { preview: "Show message text in notifications" } : {}),
+          preview:
+            "Show message text in alerts when Cecilia is running and unlocked",
           quiet: "Silent incoming calls",
           lite: "Data saver and lightweight effects",
           reduce: "Reduce animations",
@@ -555,7 +557,7 @@ export function PrivacySettings({
             <div className="row" key={d.id}>
               <small className="grow">
                 {d.slot ? "Phone " + d.slot : "Laptop"} ·{" "}
-                {new Date(d.started).toLocaleTimeString()}
+                {formatTime(d.started)}
               </small>
               {d.current ? (
                 <strong>Current</strong>

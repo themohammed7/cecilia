@@ -1,5 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { Mic, MicOff, Phone, PhoneOff, Video, VideoOff } from "lucide-react";
+import {
+  ArrowLeft,
+  Maximize2,
+  Minimize2,
+  MessageSquare,
+  Move,
+  Mic,
+  MicOff,
+  Phone,
+  PhoneOff,
+  Video,
+  VideoOff,
+} from "lucide-react";
 import { Effects } from "./Capture";
 import { Avatar } from "./Shared";
 import type { Call, Calls } from "@/lib/chat/calls";
@@ -64,18 +76,54 @@ function Feed({
     </>
   );
 }
-export function CallView({ call, calls }: { call: Call; calls: Calls }) {
+export function CallView({
+  call,
+  calls,
+  chat,
+}: {
+  call: Call;
+  calls: Calls;
+  chat: () => void;
+}) {
   const incoming = call.phase === "Incoming call";
   useEffect(() => {
     const timer = setInterval(() => void calls.quality(), 4000);
     return () => clearInterval(timer);
   }, [calls]);
   const ref = useRef<HTMLDialogElement>(null);
+  const [mini, minimize] = useState(false),
+    [big, resize] = useState(false),
+    [swap, switchFeeds] = useState(false);
+  const [corner, dock] = useState({ left: false, bottom: false });
   useEffect(() => {
     const d = ref.current!;
-    d.showModal();
+    if (mini) d.show();
+    else d.showModal();
     return () => d.close();
-  }, []);
+  }, [mini]);
+  useEffect(() => {
+    const resume = () => {
+      if (!document.hidden && ref.current)
+        for (const video of ref.current.querySelectorAll("video"))
+          if (video.paused) void video.play().catch(() => {});
+    };
+    document.addEventListener("visibilitychange", resume);
+    const session = navigator.mediaSession;
+    const set = (action: string, handler: MediaSessionActionHandler | null) => {
+      try {
+        session?.setActionHandler(action as MediaSessionAction, handler);
+      } catch {}
+    };
+    set("hangup", () => calls.end());
+    set("togglemicrophone", () => calls.toggle(false));
+    if (call.video) set("togglecamera", () => calls.toggle(true));
+    return () => {
+      document.removeEventListener("visibilitychange", resume);
+      set("hangup", null);
+      set("togglemicrophone", null);
+      if (call.video) set("togglecamera", null);
+    };
+  }, [calls, call.video]);
   useEffect(() => {
     if (!incoming || call.quiet) return;
     const old = document.title;
@@ -109,11 +157,100 @@ export function CallView({ call, calls }: { call: Call; calls: Calls }) {
   return (
     <dialog
       ref={ref}
-      className="call"
+      className={
+        "call " +
+        (mini ? "callMini" : "activeCall") +
+        (call.video ? " isVideo" : " isVoice") +
+        (big ? " largeTile" : "") +
+        (corner.left ? " dockLeft" : "") +
+        (corner.bottom ? " dockBottom" : "") +
+        (swap && call.local && !call.cameraOff && !mini ? " swapped" : "")
+      }
       aria-label="Call"
-      onCancel={(e) => e.preventDefault()}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!incoming) minimize(true);
+      }}
     >
-      <div className={"feeds " + (call.video ? "" : "voice")}>
+      {mini ? (
+        <div className="miniInfo row">
+          {call.video && (
+            <button
+              className="icon dragHandle"
+              title="Move call"
+              onPointerDown={(e) =>
+                e.currentTarget.setPointerCapture(e.pointerId)
+              }
+              onPointerMove={(e) => {
+                if (e.currentTarget.hasPointerCapture(e.pointerId))
+                  dock({
+                    left: e.clientX < innerWidth / 2,
+                    bottom:
+                      e.clientY > (visualViewport?.height || innerHeight) / 2,
+                  });
+              }}
+            >
+              <Move />
+            </button>
+          )}
+          <button
+            className="grow truncate row"
+            title="Return to call"
+            onClick={() => minimize(false)}
+          >
+            <strong className="truncate">{call.peer.name}</strong>
+            {call.connectedAt ? (
+              <Elapsed start={call.connectedAt} />
+            ) : (
+              call.phase
+            )}
+          </button>
+          {call.video && (
+            <button
+              className="icon"
+              title="Resize call"
+              onClick={() => resize(!big)}
+            >
+              {big ? <Minimize2 /> : <Maximize2 />}
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="callTop row">
+          {!incoming && (
+            <>
+              <button
+                title="Minimize call"
+                className="icon"
+                onClick={() => minimize(true)}
+              >
+                <ArrowLeft />
+              </button>
+              <span className="grow" />
+              <button
+                className="icon"
+                title="Chat during call"
+                onClick={() => {
+                  minimize(true);
+                  chat();
+                }}
+              >
+                <MessageSquare />
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      <div
+        className={"feeds " + (call.video ? "" : "voice")}
+        onDoubleClick={() => {
+          if (mini) minimize(false);
+          else if (call.remote || call.relayUrl) switchFeeds(!swap);
+        }}
+        onClick={() => {
+          if (mini && call.video) minimize(false);
+        }}
+      >
         {call.remote && <Feed stream={call.remote} />}
         {call.relayUrl && (
           <Feed key={call.relayUrl} stream={call.relayUrl} calls={calls} />
@@ -125,54 +262,65 @@ export function CallView({ call, calls }: { call: Call; calls: Calls }) {
           <Feed stream={call.local} self />
         )}
       </div>
-      <h2>{call.peer.name}</h2>
-      {call.network && <small>{call.network}</small>}
-      {!call.video && call.phase === "Connected" && (
-        <button
-          className="textButton"
-          onClick={() => {
-            if (
-              window.confirm(
-                "End voice and place a video call? They will need to answer again.",
-              )
-            )
-              calls.switchToVideo();
-          }}
-        >
-          Switch to video
-        </button>
-      )}
-      {call.connectedAt && <Elapsed start={call.connectedAt} />}
-      {call.video && call.remote && document.pictureInPictureEnabled && (
-        <button
-          className="textButton"
-          onClick={() =>
-            void ref.current
-              ?.querySelector<HTMLVideoElement>(".remote")
-              ?.requestPictureInPicture()
-              .catch(() => {})
-          }
-        >
-          Picture in picture
-        </button>
-      )}
-      {call.lens && !call.cameraOff && <Effects lens={call.lens} />}
-      <p role="status">
-        {call.video ? "Video" : "Voice"} · {call.phase}
-      </p>
-      {remoteTest && !incoming && (
-        <small>{call.relay ? "Encrypted test relay" : "Direct WebRTC"}</small>
-      )}
-      {remoteTest && !call.relay && call.phase === "Connected" && (
-        <button
-          type="button"
-          className="textButton"
-          onClick={() => void calls.useRelay()}
-        >
-          Switch to test relay
-        </button>
+      {!mini && (
+        <>
+          <h2>{call.peer.name}</h2>
+          {call.network && <small>{call.network}</small>}
+          {!call.video && call.phase === "Connected" && (
+            <button
+              className="textButton"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "End voice and place a video call? They will need to answer again.",
+                  )
+                )
+                  calls.switchToVideo();
+              }}
+            >
+              Switch to video
+            </button>
+          )}
+          {call.connectedAt && <Elapsed start={call.connectedAt} />}
+          {call.video && call.remote && document.pictureInPictureEnabled && (
+            <button
+              className="textButton"
+              onClick={() =>
+                void ref.current
+                  ?.querySelector<HTMLVideoElement>(".remote")
+                  ?.requestPictureInPicture()
+                  .catch(() => {})
+              }
+            >
+              Picture in picture
+            </button>
+          )}
+          {call.lens && !call.cameraOff && <Effects lens={call.lens} />}
+          <p role="status">
+            {call.video ? "Video" : "Voice"} · {call.phase}
+          </p>
+          {remoteTest && !incoming && (
+            <small>
+              {call.relay ? "Encrypted test relay" : "Direct WebRTC"}
+            </small>
+          )}
+          {remoteTest && !call.relay && call.phase === "Connected" && (
+            <button
+              type="button"
+              className="textButton"
+              onClick={() => void calls.useRelay()}
+            >
+              Switch to test relay
+            </button>
+          )}
+        </>
       )}
       <div className="row callButtons">
+        {mini && call.video && (
+          <button title="Expand call" onClick={() => minimize(false)}>
+            <Maximize2 />
+          </button>
+        )}
         {incoming ? (
           <button
             className="acceptCall"

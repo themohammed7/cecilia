@@ -1,3 +1,4 @@
+import { formatStamp } from "./Shared";
 import { useState, useEffect } from "react";
 import { RefreshCw, Search } from "lucide-react";
 import { rpc } from "@/lib/chat/api";
@@ -11,7 +12,17 @@ type User = {
   reports: number;
 };
 type Dashboard = {
-  config: { registration: boolean; stories: boolean; announcement: string };
+  databaseBytes?: number;
+  waiting?: number;
+  released?: number;
+  config: {
+    uploads_paused?: boolean;
+    maintenance?: boolean;
+    upload_budget?: number;
+    registration: boolean;
+    stories: boolean;
+    announcement: string;
+  };
   online: number;
   bytes: number;
   users: User[];
@@ -125,6 +136,90 @@ export function Management({ me, close }: { me: string; close: () => void }) {
             {data.online} online · {(data.bytes / 1048576).toFixed(1)} MB of
             attachments and updates
           </small>
+          {typeof data.databaseBytes === "number" && (
+            <details className="settingBox">
+              <summary>
+                Delivery and storage ·{" "}
+                {(data.databaseBytes / 1048576).toFixed(1)} MB
+              </summary>
+              <progress
+                max={400}
+                value={data.databaseBytes / 1048576}
+                style={{ width: "100%" }}
+              />
+              <small>
+                {data.databaseBytes >= 335544320
+                  ? "Nearly full. Consider pausing uploads. "
+                  : ""}
+                New chat and story media pause near 400 MB of database usage.
+                This measures database space only. Check hosting dashboards for
+                transfer and compute limits.
+              </small>
+              <small>
+                {data.waiting} waiting for local delivery · {data.released} on
+                devices
+              </small>
+              <form
+                className="stack"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const form = new FormData(e.currentTarget);
+                  if (
+                    !window.confirm(
+                      "Apply these delivery settings for all Cecilia users?",
+                    )
+                  )
+                    return;
+                  wait(true);
+                  try {
+                    await rpc("admin_delivery", {
+                      pause: form.has("pause"),
+                      maintenance: form.has("maintenance"),
+                      budget: Number(form.get("budget")),
+                    });
+                    refresh((v) => v + 1);
+                  } catch (e) {
+                    setError(errorText(e));
+                  } finally {
+                    wait(false);
+                  }
+                }}
+              >
+                <label>
+                  Stored media allowance per user (MB)
+                  <span className="field">
+                    <input
+                      name="budget"
+                      type="number"
+                      required
+                      min="1"
+                      max="350"
+                      defaultValue={data.config.upload_budget ?? 100}
+                    />
+                  </span>
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    name="pause"
+                    defaultChecked={data.config.uploads_paused}
+                  />
+                  Pause chat and story uploads
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    name="maintenance"
+                    defaultChecked={data.config.maintenance}
+                  />
+                  Maintenance · pause user messages, invitations and posts
+                </label>
+                <button className="primary" disabled={busy}>
+                  Save delivery settings
+                </button>
+              </form>
+            </details>
+          )}
           <details className="settingBox">
             <summary>Registration and announcements</summary>
             <form
@@ -242,7 +337,7 @@ export function Management({ me, close }: { me: string; close: () => void }) {
                         .filter((r) => r.handle === u.handle)
                         .map((r, i) => (
                           <small key={i}>
-                            {r.reason} · {new Date(r.created).toLocaleString()}
+                            {r.reason} · {formatStamp(r.created)}
                           </small>
                         ))}
                       {u.id !== me && (
@@ -264,7 +359,7 @@ export function Management({ me, close }: { me: string; close: () => void }) {
           {data.recent.length === 0 && <small>No actions yet</small>}
           {data.recent.map((r, i) => (
             <small key={i}>
-              {r.event} · @{r.handle} · {new Date(r.created).toLocaleString()}
+              {r.event} · @{r.handle} · {formatStamp(r.created)}
             </small>
           ))}
         </>
